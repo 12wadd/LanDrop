@@ -15,6 +15,7 @@
 | `miniprogram/` | 微信小程序（导入微信开发者工具即可运行） |
 | `windows/` | Windows 接收端（Go + Win32 API，无第三方 GUI 库） |
 | `windows/core/` | 与平台无关的核心：口令、目录、存储、HTTP 路由、二维码、原名解析（含单元测试） |
+| `windows/allow-firewall.bat` | 一键放行 8848 入站（自动请求管理员权限） |
 | `macos/main.m` | macOS 接收端外壳（Objective-C + AppKit + WKWebView） |
 | `node-server/` | 早期 Node.js 版接收端（调试 / 参考用） |
 
@@ -86,6 +87,13 @@ clang -fobjc-arc -framework Cocoa -framework WebKit main.m -o 局域网接收端
 Win + R  →  wf.msc  →  入站规则  →  新建规则
 → 端口  →  TCP  →  特定本地端口填 8848  →  允许连接
 → 三个配置文件全勾（域 / 专用 / 公用）  →  名称填 LanDrop  →  完成
+```
+
+嫌手动点太麻烦，可以直接双击仓库里的 `windows/allow-firewall.bat`（会自己请求管理员权限，一条命令搞定）：
+
+```bat
+netsh advfirewall firewall add rule name="LanDrop 8848" ^
+  dir=in action=allow protocol=TCP localport=8848 profile=any
 ```
 
 > 实测：这一步是 Windows 端「扫码后连不上」的决定性修复。

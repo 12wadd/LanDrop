@@ -1,0 +1,20 @@
+# 构建产物
+dist/
+pkg/
+pkg2/
+build/
+*.exe
+*.dmg
+*.app/
+*.syso
+*.zip
+
+# 依赖
+node_modules/
+vendor/
+
+# 编辑器 / 系统
+.DS_Store
+.idea/
+.vscode/
+project.private.config.json

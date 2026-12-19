@@ -1,0 +1,524 @@
+// Package core 是局域网接收端的跨平台核心：口令、目录、存储、HTTP 接口、二维码。
+// 不含任何平台相关的窗口/对话框代码，方便在任意系统上单独测试。
+package core
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"html"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	qrcode "github.com/skip2/go-qrcode"
+)
+
+// File 是一条接收记录
+type File struct {
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+	At   int64  `json:"at"`
+}
+
+// Store 管理保存目录和已接收列表
+type Store struct {
+	mu    sync.Mutex
+	dir   string
+	items []File
+}
+
+func NewStore(dir string) *Store {
+	return &Store{dir: dir}
+}
+
+func (s *Store) Dir() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dir
+}
+
+func (s *Store) SetDir(dir string) {
+	s.mu.Lock()
+	s.dir = dir
+	s.mu.Unlock()
+}
+
+func (s *Store) Add(f File) {
+	s.mu.Lock()
+	s.items = append([]File{f}, s.items...)
+	if len(s.items) > 100 {
+		s.items = s.items[:100]
+	}
+	s.mu.Unlock()
+}
+
+func (s *Store) List() []File {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]File, len(s.items))
+	copy(out, s.items)
+	return out
+}
+
+// SanitizeName 去掉路径分隔符和非法字符，避免写到目录之外
+func SanitizeName(name string) string {
+	name = strings.TrimSpace(name)
+	// Windows 和 POSIX 的分隔符都切开，防止写到目录之外
+	name = strings.ReplaceAll(name, "\\", "/")
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	name = strings.Map(func(r rune) rune {
+		if strings.ContainsRune(`\/:*?"<>|`, r) || r < 32 {
+			return '_'
+		}
+		return r
+	}, name)
+	if name == "" || name == "." || name == ".." {
+		name = "未命名"
+	}
+	return name
+}
+
+// UniquePath 在同名文件已存在时追加 (1)(2)…，绝不覆盖
+func UniquePath(dir, name string) string {
+	name = SanitizeName(name)
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	target := filepath.Join(dir, name)
+	for i := 1; ; i++ {
+		if _, err := os.Stat(target); os.IsNotExist(err) {
+			return target
+		}
+		target = filepath.Join(dir, fmt.Sprintf("%s(%d)%s", stem, i, ext))
+	}
+}
+
+// ---------- 配置持久化 ----------
+
+type config struct {
+	Dir string `json:"dir"`
+}
+
+func ConfigFile() string {
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		base = os.TempDir()
+	}
+	return filepath.Join(base, "LanDrop", "config.json")
+}
+
+// LoadSavedDir 读上次保存的目录，没有就返回空
+func LoadSavedDir() string {
+	b, err := os.ReadFile(ConfigFile())
+	if err != nil {
+		return ""
+	}
+	var c config
+	if json.Unmarshal(b, &c) != nil {
+		return ""
+	}
+	return strings.TrimSpace(c.Dir)
+}
+
+// ApplyDir 校验目录可用（能建、能写），成功则持久化
+func ApplyDir(store *Store, dir string) (string, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return "", fmt.Errorf("目录不能为空")
+	}
+	if strings.HasPrefix(dir, "~") {
+		if home, err := os.UserHomeDir(); err == nil {
+			dir = filepath.Join(home, strings.TrimPrefix(dir, "~"))
+		}
+	}
+	dir = filepath.Clean(dir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("建不了这个目录：%v", err)
+	}
+	probe := filepath.Join(dir, ".landrop-write-test")
+	if err := os.WriteFile(probe, []byte("ok"), 0o644); err != nil {
+		return "", fmt.Errorf("这个目录不能写：%v", err)
+	}
+	_ = os.Remove(probe)
+
+	store.SetDir(dir)
+	_ = persistDir(dir)
+	return dir, nil
+}
+
+func persistDir(dir string) error {
+	p := ConfigFile()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(config{Dir: dir}, "", "  ")
+	return os.WriteFile(p, b, 0o644)
+}
+
+// ---------- App ----------
+
+// Options 里所有回调都可以为空，为空时对应功能返回"不支持"
+type Options struct {
+	Port      int
+	Dir       string
+	Token     string
+	PickDir   func() (string, error) // 弹系统选择框
+	OpenDir   func(string) error     // 在资源管理器里打开
+	Quit      func()                 // 退出整个程序
+	OnReceive func(File)             // 收到文件后通知界面
+}
+
+type App struct {
+	Port  int
+	Token string
+	store *Store
+	opts  Options
+	pair  string
+}
+
+func randomToken() string {
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		return "abcdef"
+	}
+	return hex.EncodeToString(b)[:6]
+}
+
+func New(opts Options) *App {
+	if opts.Port == 0 {
+		opts.Port = 8848
+	}
+	if opts.Token == "" {
+		opts.Token = randomToken()
+	}
+	dir := opts.Dir
+	if dir == "" {
+		dir = LoadSavedDir()
+	}
+	if dir == "" {
+		home, _ := os.UserHomeDir()
+		dir = filepath.Join(home, "Downloads", "小程序收件")
+	}
+	app := &App{Port: opts.Port, Token: opts.Token, store: NewStore(dir), opts: opts}
+	_ = os.MkdirAll(dir, 0o755)
+	app.pair = fmt.Sprintf("LF1|%s|%d|%s", LocalIPv4(), app.Port, app.Token)
+	return app
+}
+
+func (a *App) Store() *Store { return a.store }
+func (a *App) Dir() string   { return a.store.Dir() }
+func (a *App) Files() []File { return a.store.List() }
+func (a *App) Pair() string  { return a.pair }
+func (a *App) SetPairIP(ip string) {
+	a.pair = fmt.Sprintf("LF1|%s|%d|%s", ip, a.Port, a.Token)
+}
+
+// LocalIPv4 找本机私有地址，优先 192.168/10./172.16-31
+func routeIPv4() string {
+	conn, err := net.Dial("udp", "223.5.5.5:53")
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+	ua, ok := conn.LocalAddr().(*net.UDPAddr)
+	if !ok || ua.IP == nil {
+		return ""
+	}
+	ip4 := ua.IP.To4()
+	if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+		return ""
+	}
+	return ip4.String()
+}
+
+// LocalIPv4 返回本机在局域网里的地址：先用默认路由探测，
+// 避免 VMware / Hyper-V / WSL 虚拟网卡的地址被误当成局域网地址。
+func LocalIPv4() string {
+	if ip := routeIPv4(); ip != "" {
+		return ip
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "127.0.0.1"
+	}
+	best := ""
+	for _, it := range ifaces {
+		if it.Flags&net.FlagUp == 0 || it.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := it.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, ad := range addrs {
+			ipnet, ok := ad.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := ipnet.IP.To4()
+			if ip4 == nil || ip4.IsLoopback() {
+				continue
+			}
+			s := ip4.String()
+			if strings.HasPrefix(s, "192.168.") || strings.HasPrefix(s, "10.") {
+				return s
+			}
+			if strings.HasPrefix(s, "172.") {
+				var b int
+				fmt.Sscanf(s, "172.%d.", &b)
+				if b >= 16 && b <= 31 {
+					return s
+				}
+			}
+			if best == "" {
+				best = s
+			}
+		}
+	}
+	if best == "" {
+		return "127.0.0.1"
+	}
+	return best
+}
+
+// Listen 从指定端口起找空闲端口
+func (a *App) Listen() (net.Listener, int, error) {
+	var lastErr error
+	for p := a.Port; p < a.Port+10; p++ {
+		ln, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", p))
+		if err == nil {
+			a.Port = p
+			a.SetPairIP(LocalIPv4())
+			return ln, p, nil
+		}
+		lastErr = err
+	}
+	return nil, 0, lastErr
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (a *App) tokenOK(r *http.Request) bool {
+	h := r.Header.Get("X-Token")
+	if h == "" {
+		h = r.URL.Query().Get("t")
+	}
+	if h == "" {
+		h = r.URL.Query().Get("token")
+	}
+	return h == a.Token
+}
+
+// Handler 返回全部 HTTP 路由
+func (a *App) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ping", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"ok": true, "app": "LanDrop", "port": a.Port})
+	})
+	mux.HandleFunc("/qr.png", func(w http.ResponseWriter, r *http.Request) {
+		ip := r.URL.Query().Get("ip")
+		pair := a.pair
+		if ip != "" {
+			pair = fmt.Sprintf("LF1|%s|%d|%s", ip, a.Port, a.Token)
+		}
+		png, err := qrcode.Encode(pair, qrcode.Medium, 300)
+		if err != nil {
+			http.Error(w, "二维码生成失败", 500)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(png)
+	})
+	mux.HandleFunc("/upload", a.handleUpload)
+	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{
+			"ok": true, "dir": a.store.Dir(), "port": a.Port,
+			"files": a.store.List(), "pair": a.pair,
+		})
+	})
+	mux.HandleFunc("/api/dir", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			writeJSON(w, 200, map[string]any{"ok": true, "dir": a.store.Dir()})
+			return
+		}
+		var body struct {
+			Dir string `json:"dir"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "参数不对"})
+			return
+		}
+		dir, err := ApplyDir(a.store, body.Dir)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "dir": dir})
+	})
+	mux.HandleFunc("/api/pickdir", func(w http.ResponseWriter, r *http.Request) {
+		if a.opts.PickDir == nil {
+			writeJSON(w, 501, map[string]any{"ok": false, "error": "这个平台不支持弹窗选目录"})
+			return
+		}
+		picked, err := a.opts.PickDir()
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		dir, err := ApplyDir(a.store, picked)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "dir": dir})
+	})
+	mux.HandleFunc("/api/open", func(w http.ResponseWriter, r *http.Request) {
+		if a.opts.OpenDir != nil {
+			_ = a.opts.OpenDir(a.store.Dir())
+		}
+		w.WriteHeader(200)
+	})
+	mux.HandleFunc("/api/quit", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"ok": true})
+		if a.opts.Quit != nil {
+			go func() { time.Sleep(120 * time.Millisecond); a.opts.Quit() }()
+		}
+	})
+	mux.HandleFunc("/panel", a.handlePanel)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, "/panel", 302)
+	})
+	return mux
+}
+
+func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]any{"ok": false, "error": "只接受 POST"})
+		return
+	}
+	if !a.tokenOK(r) {
+		writeJSON(w, 401, map[string]any{"ok": false, "error": "口令错误，请重新扫码配对"})
+		return
+	}
+	// 原始文件名：优先 X-Filename 头（URL 编码），再退化到 ?fn=（已解码）
+	origName := ""
+	if h := r.Header.Get("X-Filename"); h != "" {
+		if v, err := url.QueryUnescape(h); err == nil {
+			origName = v
+		} else {
+			origName = h
+		}
+	}
+	if origName == "" {
+		origName = r.URL.Query().Get("fn")
+	}
+
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 multipart/form-data"})
+		return
+	}
+	var saved []File
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "读取失败：" + err.Error()})
+			return
+		}
+		if part.FileName() == "" {
+			_ = part.Close()
+			continue
+		}
+		fn := part.FileName()
+		if origName != "" {
+			fn = origName
+			origName = ""
+		}
+		dst := UniquePath(a.store.Dir(), fn)
+		if err := os.MkdirAll(a.store.Dir(), 0o755); err != nil {
+			_ = part.Close()
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "目录不可写：" + err.Error()})
+			return
+		}
+		f, err := os.Create(dst)
+		if err != nil {
+			_ = part.Close()
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "写盘失败：" + err.Error()})
+			return
+		}
+		n, copyErr := io.Copy(f, part)
+		closeErr := f.Close()
+		_ = part.Close()
+		if copyErr != nil || closeErr != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "写入中断"})
+			return
+		}
+		item := File{Name: filepath.Base(dst), Size: n, At: time.Now().UnixMilli()}
+		a.store.Add(item)
+		saved = append(saved, item)
+		log.Printf("  ✓ %s  %s", item.Name, HumanSize(item.Size))
+		if a.opts.OnReceive != nil {
+			a.opts.OnReceive(item)
+		}
+	}
+	if len(saved) == 0 {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "没有收到文件字段"})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "dir": a.store.Dir(), "files": saved})
+}
+
+func (a *App) handlePanel(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8">
+<title>局域网接收端</title>
+<style>body{font:14px -apple-system,"Microsoft YaHei";background:#f6f7f9;margin:0;padding:32px;color:#111827}
+.card{background:#fff;border-radius:14px;padding:20px 22px;max-width:640px;margin:0 auto 14px;box-shadow:0 2px 10px rgba(17,24,39,.06)}
+.k{color:#6b7280;font-size:12px;margin-bottom:4px}.v{font-size:15px;word-break:break-all}
+.b{margin-top:14px}button,a.btn{background:#111827;color:#fff;border:0;border-radius:9px;padding:9px 14px;font-size:13px;margin-right:8px;cursor:pointer;text-decoration:none;display:inline-block}
+code{background:#f3f4f6;padding:2px 6px;border-radius:6px}</style></head><body>
+<div class="card"><div class="k">配对口令（二维码内容）</div><div class="v"><code>%s</code></div>
+<div class="k" style="margin-top:14px">保存目录</div><div class="v" id="dir">%s</div>
+<div class="b"><button id="pick">更改保存目录</button><a class="btn" href="/api/open">打开保存目录</a></div></div>
+<div class="card"><div class="k">已接收</div><div class="v" id="files">%d 个</div></div>
+<script>
+document.getElementById('pick').onclick=function(){fetch('/api/pickdir',{method:'POST'}).then(r=>r.json()).then(d=>{
+  if(d.ok){document.getElementById('dir').textContent=d.dir;}else if(d.error&&d.error!=='已取消'){alert(d.error);}});};
+setInterval(function(){fetch('/api/state').then(r=>r.json()).then(d=>{document.getElementById('dir').textContent=d.dir;document.getElementById('files').textContent=(d.files||[]).length+' 个';});},2000);
+</script></body></html>`, html.EscapeString(a.pair), html.EscapeString(a.store.Dir()), len(a.store.List()))
+}
+
+// HumanSize 人类可读体积
+func HumanSize(n int64) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1<<20:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	case n < 1<<30:
+		return fmt.Sprintf("%.2f MB", float64(n)/(1<<20))
+	default:
+		return fmt.Sprintf("%.2f GB", float64(n)/(1<<30))
+	}
+}

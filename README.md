@@ -1,0 +1,78 @@
+# LanDrop · 局域网传文件
+
+手机 → 电脑的局域网传文件工具：**手机端是微信小程序，电脑端是真正的桌面应用**。
+扫一次二维码完成配对，之后选文件就能直接传到电脑里，**不走任何服务器，文件不经云端**。
+
+- 手机端：微信小程序（选文件 / 拍照 / 相册，保留原文件名）
+- 电脑端：Windows 单文件 exe（纯 Win32，无运行时依赖，内存 2MB 级）、macOS 原生 .app（AppKit + WebKit）
+- 配对：二维码内容为 `LF1|<ip>|<port>|<token>`，用户不需要手填 IP
+- 传输：局域网 HTTP multipart POST，口令鉴权
+
+## 目录结构
+
+| 路径 | 说明 |
+| --- | --- |
+| `miniprogram/` | 微信小程序（导入微信开发者工具即可运行） |
+| `windows/` | Windows 接收端（Go + Win32 API，无第三方 GUI 库） |
+| `windows/core/` | 与平台无关的核心：口令、目录、存储、HTTP 路由、二维码、原名解析（含单元测试） |
+| `macos/main.m` | macOS 接收端外壳（Objective-C + AppKit + WKWebView） |
+| `node-server/` | 早期 Node.js 版接收端（调试 / 参考用） |
+
+## 协议
+
+```
+GET  /ping                 存活探测，返回 ok
+GET  /qr.png?ip=1.2.3.4    二维码 PNG
+GET  /panel                控制面板（macOS 版内嵌页面）
+GET  /api/state            当前状态 JSON
+POST /api/dir  {"dir":""}  切换保存目录
+POST /upload               上传（multipart 字段 file）
+```
+
+- 鉴权：请求头 `X-Token: <口令>`，或查询参数 `?t=` / `?token=`
+- 原始文件名：请求头 `X-Filename`（URL 编码）或查询参数 `?fn=`（已解码）
+- 同名文件不覆盖，自动追加序号
+- 默认端口 8848（被占用时依次 +1 探测），默认保存目录 `~/Downloads/小程序收件`
+- 口令为 6 位十六进制随机串，写入配置文件 `os.UserConfigDir()/LanDrop/config.json`
+
+## 构建
+
+Windows（在任意平台交叉编译）：
+
+```bash
+cd windows
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
+  go build -trimpath -ldflags "-H=windowsgui -s -w" -o LanDrop.exe .
+```
+
+图标与清单需要先打成 `rsrc_windows_amd64.syso`（用 `rsrc` 工具，参数见 `windows/tools/ico`）。
+
+运行测试：
+
+```bash
+cd windows && go test ./core
+```
+
+macOS：
+
+```bash
+cd macos
+clang -fobjc-arc -framework Cocoa -framework WebKit main.m -o 局域网接收端
+```
+
+## 使用
+
+1. Windows 双击 `LanDrop.exe`（首次可能提示"已保护你的电脑"，点「更多信息 → 仍要运行」）
+2. 窗口显示二维码、接收地址与口令
+3. 手机微信打开小程序 → 扫码配对 → 选文件上传
+4. 文件落到电脑保存目录，文件名保持原样
+
+## 已知限制
+
+- 仅限同一局域网（手机与电脑连同一 Wi-Fi，且路由器未开启 AP 隔离）
+- Windows 首次运行需在防火墙弹窗中允许「专用网络」
+- 小程序正式版会校验合法域名，局域网 `http://IP` 请求需在开发版 / 真机调试中勾选「不校验合法域名」
+
+## License
+
+MIT

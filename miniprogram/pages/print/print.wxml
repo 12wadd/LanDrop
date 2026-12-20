@@ -1,47 +1,62 @@
 <view class="page">
 
-  <!-- 打印方式 -->
+  <!-- 第一步：打印方式 -->
   <view class="card">
     <view class="card-title">打印方式</view>
-    <view class="tip flush">打印机没有自动双面器就选「手动 · 翻长边」；打一面后按电脑提示翻纸，第二面倒了就换「翻短边」。</view>
-    <view class="opts">
-      <view class="opt {{printMode == 1 ? 'on' : ''}}" data-mode="1" bindtap="pickPrint">单面</view>
-      <view class="opt {{printMode == 2 ? 'on' : ''}}" data-mode="2" bindtap="pickPrint">双面 · 长边</view>
-      <view class="opt {{printMode == 3 ? 'on' : ''}}" data-mode="3" bindtap="pickPrint">双面 · 短边</view>
-      <view class="opt {{printMode == 5 ? 'on' : ''}}" data-mode="5" bindtap="pickPrint">手动 · 翻长边</view>
-      <view class="opt {{printMode == 6 ? 'on' : ''}}" data-mode="6" bindtap="pickPrint">手动 · 翻短边</view>
+    <view class="opts three">
+      <view class="opt {{mode == 1 ? 'on' : ''}}" data-mode="1" bindtap="pickMode">单面打印</view>
+      <view class="opt {{mode == 5 ? 'on' : ''}}" data-mode="5" bindtap="pickMode">双面打印（长边翻页）</view>
+      <view class="opt {{mode == 6 ? 'on' : ''}}" data-mode="6" bindtap="pickMode">双面打印（短边翻面）</view>
     </view>
     <view class="tip" wx:if="{{printer}}">打印机：{{printer}}</view>
     <view class="tip" wx:else>用电脑的默认打印机</view>
-    <view class="tip" wx:if="{{printMode == 5}}">打第一面后，把整叠纸左右翻面放回</view>
-    <view class="tip" wx:if="{{printMode == 6}}">打第一面后，把整叠纸上下翻面放回</view>
-    <view class="tip" wx:if="{{printMode == 2 || printMode == 3}}">需要打印机自带自动双面器，否则会只打单面</view>
+    <view class="tip" wx:if="{{mode == 5}}">双面会分两遍打：先打正面，电脑弹窗提示后把整叠纸左右翻面放回</view>
+    <view class="tip" wx:if="{{mode == 6}}">双面会分两遍打：先打正面，电脑弹窗提示后把整叠纸上下翻面放回</view>
   </view>
 
-  <!-- 选文件 -->
+  <!-- 第二步：选文件 -->
   <view class="card">
-    <view class="card-title">选择要打印的文件</view>
-    <button class="btn btn-primary" bindtap="pickFiles">从微信聊天选择文件</button>
-    <button class="btn btn-soft" bindtap="pickMedia">选手机相册 / 拍照</button>
-    <view class="tip">PDF 需在电脑装 SumatraPDF；Word 需装 Word 或 WPS；图片走系统打印。</view>
+    <view class="card-title">选择文件</view>
+    <button class="btn btn-primary" bindtap="pickFile" disabled="{{busy}}">从微信聊天选择文件</button>
+    <view class="tip">选完先传到电脑读页数，预览确认后再点打印；PDF / Word 需要电脑装 Word 或 WPS。</view>
   </view>
 
-  <!-- 记录 -->
-  <view class="card" wx:if="{{queue.length}}">
+  <!-- 第三步：打印预览 -->
+  <view class="card" wx:if="{{pv}}">
     <view class="card-head">
-      <text class="card-title flush">打印记录</text>
-      <text class="link muted" bindtap="clearQueue">清空</text>
+      <text class="card-title flush">打印预览</text>
+      <text class="link muted" bindtap="reset">重选</text>
     </view>
-    <view class="item" wx:for="{{queue}}" wx:key="id">
-      <view class="item-top">
-        <text class="name">{{item.name}}</text>
-        <text class="size">{{item.sizeText}}</text>
-      </view>
-      <view class="bar">
-        <view class="fill {{item.ok ? 'ok' : ''}}" style="width:{{item.pct}}%"></view>
-      </view>
-      <text class="item-state {{item.ok ? 'ok' : ''}}">{{item.state}}</text>
+
+    <view class="pv-name">{{pv.name}}</view>
+    <view class="pv-meta">
+      <text>{{file.sizeText}}</text>
+      <text class="dot-sep">·</text>
+      <text wx:if="{{pv.known}}">{{pv.pages}} 页</text>
+      <text wx:else>页数读不出（先确认电脑上有 Word 或 WPS）</text>
     </view>
+
+    <view class="pv-paper" wx:if="{{paperText}}">{{paperText}}</view>
+
+    <image class="pv-thumb" wx:if="{{thumb}}" src="{{thumb}}" mode="widthFix"></image>
+
+    <view class="sheet-list" wx:if="{{sheets.length}}">
+      <view class="sheet-row sheet-head">
+        <text class="sheet-c1">纸</text>
+        <text class="sheet-c2">正面</text>
+        <text class="sheet-c3">背面</text>
+      </view>
+      <view class="sheet-row" wx:for="{{sheets}}" wx:key="no">
+        <text class="sheet-c1">第 {{item.no}} 张</text>
+        <text class="sheet-c2">P{{item.front}}</text>
+        <text class="sheet-c3">{{item.back == '空白' ? '空白' : 'P' + item.back}}</text>
+      </view>
+      <view class="tip" wx:if="{{more}}">还有 {{more}} 张没列出</view>
+    </view>
+
+    <button class="btn btn-primary" bindtap="doPrint" disabled="{{busy}}">开始打印</button>
   </view>
+
+  <view class="msg {{msgType}}" wx:if="{{msg}}">{{msg}}</view>
 
 </view>

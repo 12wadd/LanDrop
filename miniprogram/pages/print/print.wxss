@@ -1,0 +1,127 @@
+/* ============ 打印方式：三行大选项 ============ */
+
+.opts.three {
+  margin-top: 8rpx;
+}
+
+.opts.three .opt {
+  width: 100%;
+  margin: 0 0 14rpx 0;
+  padding: 26rpx 26rpx;
+  text-align: left;
+  font-size: 28rpx;
+  position: relative;
+}
+
+.opts.three .opt.on::after {
+  content: "✓";
+  position: absolute;
+  right: 24rpx;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 30rpx;
+  font-weight: 700;
+  color: #059669;
+}
+
+/* ============ 预览 ============ */
+
+.pv-name {
+  margin-top: 18rpx;
+  font-size: 28rpx;
+  line-height: 1.5;
+  font-weight: 600;
+  color: #111827;
+  word-break: break-all;
+  text-align: center;
+}
+
+.pv-meta {
+  margin-top: 8rpx;
+  font-size: 23rpx;
+  line-height: 1.6;
+  color: #9ca3af;
+  text-align: center;
+}
+
+.pv-paper {
+  margin: 18rpx auto 0;
+  padding: 14rpx 22rpx;
+  border-radius: 14rpx;
+  background: #e9f7f0;
+  color: #065f46;
+  font-size: 25rpx;
+  font-weight: 600;
+  text-align: center;
+  display: table;
+}
+
+.pv-thumb {
+  display: block;
+  width: 100%;
+  margin-top: 20rpx;
+  border-radius: 16rpx;
+  background: #f6f7f9;
+}
+
+/* 每张纸的正反面 */
+.sheet-list {
+  margin-top: 22rpx;
+  border-top: 1rpx solid #f1f2f5;
+}
+
+.sheet-row {
+  display: flex;
+  align-items: center;
+  padding: 14rpx 0;
+  border-bottom: 1rpx solid #f6f7f9;
+  font-size: 24rpx;
+  color: #374151;
+}
+
+.sheet-head {
+  color: #9ca3af;
+  font-size: 22rpx;
+}
+
+.sheet-c1 {
+  width: 30%;
+}
+
+.sheet-c2 {
+  width: 32%;
+}
+
+.sheet-c3 {
+  width: 38%;
+  text-align: right;
+}
+
+.sheet-list + .btn {
+  margin-top: 26rpx;
+}
+
+/* ============ 状态提示 ============ */
+
+.msg {
+  margin-top: 6rpx;
+  padding: 24rpx 26rpx;
+  border-radius: 20rpx;
+  background: #ffffff;
+  font-size: 24rpx;
+  line-height: 1.7;
+  color: #6b7280;
+  text-align: center;
+  word-break: break-all;
+  box-shadow: 0 8rpx 30rpx rgba(17, 24, 39, 0.05);
+}
+
+.msg.ok {
+  color: #047857;
+  background: #e9f7f0;
+}
+
+.msg.err {
+  color: #b91c1c;
+  background: #fef2f2;
+}

@@ -1,23 +1,30 @@
 const lan = require('../../utils/lan.js');
 
-const MODES = [1, 2, 3, 5, 6];
+// 打印机只有手动双面：单面 / 双面（长边翻页）/ 双面（短边翻面）
+const MODES = [1, 5, 6];
 
 Page({
   data: {
-    queue: [],
-    status: '',
-    statusType: '',
-    printMode: 1,
+    mode: 1,
     printer: '',
+    busy: false,
+    msg: '',
+    msgType: '',
+    file: null,
+    pv: null,
+    thumb: '',
+    sheets: [],
+    more: 0,
+    paperText: '',
   },
 
   onShow() {
     if (!lan.guard()) return;
 
-    let pm = Number(wx.getStorageSync('printMode') || 1);
-    if (pm === 4) pm = 5; // 旧版「手动双面」升级为「手动 · 翻长边」
-    if (MODES.indexOf(pm) < 0) pm = 1;
-    this.setData({ printMode: pm });
+    let mode = Number(wx.getStorageSync('printMode') || 1);
+    if (mode === 4) mode = 5;
+    if (MODES.indexOf(mode) < 0) mode = 1;
+    this.setData({ mode });
 
     lan
       .ping()
@@ -25,29 +32,135 @@ Page({
       .catch(() => this.setData({ printer: '' }));
   },
 
-  patch(id, obj) {
-    lan.patchQueue(this, id, obj);
-  },
-
-  pickPrint(e) {
+  pickMode(e) {
     const mode = Number(e.currentTarget.dataset.mode) || 1;
     wx.setStorageSync('printMode', mode);
-    this.setData({ printMode: mode });
+    const pv = this.data.pv;
+    this.setData({ mode, paperText: pv && pv.known ? this.paperText(mode, pv.pages) : '' });
   },
 
-  pickFiles() {
-    lan.chooseFiles().then((files) => this.send(files));
+  // 用纸数：单面一页一张，双面两张一纸
+  paperText(mode, pages) {
+    if (!pages || pages <= 0) return '';
+    if (mode === 1) return pages + ' 张纸（单面）';
+    const n = Math.ceil(pages / 2);
+    return n + ' 张纸（双面' + (pages % 2 ? '，最后一张背面空白' : '') + '）';
   },
 
-  pickMedia() {
-    lan.chooseMedia().then((files) => this.send(files));
+  /* ---------- 选文件 → 传到电脑 → 拉预览 ---------- */
+
+  pickFile() {
+    lan.chooseFiles(1).then((files) => {
+      if (!files.length) return;
+      const f = files[0];
+      this.setData({
+        busy: true,
+        pv: null,
+        thumb: '',
+        file: { name: f.name || '未命名', sizeText: lan.humanSize(f.size) },
+        msg: '正在传到电脑…',
+        msgType: '',
+      });
+      lan
+        .upload({ path: f.path, name: f.name, size: f.size }, 0, (p) => {
+          this.setData({ msg: '正在传到电脑… ' + p.progress + '%' });
+        })
+        .then((r) => {
+          if (!r.saved) {
+            this.setData({ busy: false, msg: '没传上去：' + r.state, msgType: 'err' });
+            return;
+          }
+          this.loadPreview(r.saved);
+        });
+    });
   },
 
-  send(files) {
-    lan.sendAll(this, files, this.data.printMode);
+  loadPreview(name) {
+    this.setData({ msg: '正在读页数…' });
+    wx.request({
+      url: lan.base() + '/api/preview',
+      data: { name },
+      header: lan.authHeader(),
+      timeout: 120000,
+      success: (res) => {
+        const d = res.data || {};
+        if (res.statusCode !== 200 || !d.ok) {
+          this.setData({ busy: false, msg: '读预览失败：' + (d.error || 'HTTP ' + res.statusCode), msgType: 'err' });
+          return;
+        }
+        const plan = d.plan || [];
+        const head = plan.slice(0, 8);
+        const sheets = head.map((s) => ({
+          no: s.no,
+          front: (s.front || []).join('、'),
+          back: (s.back || []).length ? s.back.join('、') : '空白',
+        }));
+        this.setData({
+          busy: false,
+          pv: d,
+          file: { name: d.name, sizeText: lan.humanSize(d.size) },
+          sheets,
+          more: Math.max(0, plan.length - head.length),
+          thumb:
+            d.kind === 'image'
+              ? lan.base() + '/api/raw?name=' + encodeURIComponent(d.name) + '&t=' + encodeURIComponent(lan.token())
+              : '',
+          paperText: d.known ? this.paperText(this.data.mode, d.pages) : '',
+          msg: '',
+          msgType: '',
+        });
+      },
+      fail: () => this.setData({ busy: false, msg: '读预览失败：电脑没响应', msgType: 'err' }),
+    });
   },
 
-  clearQueue() {
-    this.setData({ queue: [] });
+  /* ---------- 打印 ---------- */
+
+  doPrint() {
+    const pv = this.data.pv;
+    if (!pv || this.data.busy) return;
+    const manual = this.data.mode !== 1;
+    this.setData({
+      busy: true,
+      msg: manual ? '正在打第一面，打完电脑会弹窗提示你翻纸…' : '正在打印…',
+      msgType: '',
+    });
+    wx.request({
+      url: lan.base() + '/api/print',
+      method: 'POST',
+      header: lan.authHeader({ 'content-type': 'application/json' }),
+      data: { name: pv.name, duplex: this.data.mode, copies: 1 },
+      timeout: 600000,
+      success: (res) => {
+        const d = res.data || {};
+        const pr = d.print || {};
+        if (res.statusCode === 200 && pr.ok) {
+          this.setData({ busy: false, msg: '已送印 · ' + pr.msg, msgType: 'ok' });
+        } else {
+          this.setData({ busy: false, msg: '没打成：' + (pr.msg || d.error || 'HTTP ' + res.statusCode), msgType: 'err' });
+        }
+      },
+      fail: (err) => {
+        this.setData({
+          busy: false,
+          msg: '没打成：' + ((err && err.errMsg) || '网络错误') + '（双面时要留意电脑上的翻纸弹窗）',
+          msgType: 'err',
+        });
+      },
+    });
+  },
+
+  reset() {
+    this.setData({
+      pv: null,
+      thumb: '',
+      file: null,
+      sheets: [],
+      more: 0,
+      paperText: '',
+      msg: '',
+      msgType: '',
+      busy: false,
+    });
   },
 });

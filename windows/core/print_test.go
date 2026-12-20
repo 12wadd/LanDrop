@@ -168,3 +168,97 @@ func TestUploadManualDuplexPassesThrough(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildPlan(t *testing.T) {
+	cases := []struct {
+		pages, sheets int
+		lastBack      int
+	}{
+		{1, 1, 0},
+		{2, 1, 2},
+		{3, 2, 0},
+		{4, 2, 4},
+		{5, 3, 0},
+	}
+	for _, c := range cases {
+		plan := BuildPlan(c.pages)
+		if len(plan) != c.sheets {
+			t.Fatalf("%d 页应该有 %d 张纸，实际 %d 张", c.pages, c.sheets, len(plan))
+		}
+		last := plan[len(plan)-1]
+		back := 0
+		if len(last.Back) > 0 {
+			back = last.Back[0]
+		}
+		if back != c.lastBack {
+			t.Fatalf("%d 页时最后一张纸背面应该是第 %d 页，实际 %d", c.pages, c.lastBack, back)
+		}
+		if plan[0].Front[0] != 1 {
+			t.Fatalf("第一张纸正面应该是第 1 页")
+		}
+	}
+}
+
+func TestPreviewAndPrintByName(t *testing.T) {
+	isolateConfig(t)
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "a.docx"), []byte("docxdata"), 0o644)
+
+	printed := ""
+	app := New(Options{
+		Port:  18085,
+		Dir:   dir,
+		Token: "abc123",
+		Print: func(path string, duplex, copies int) (string, error) {
+			printed = filepath.Base(path)
+			return "打印机C", nil
+		},
+		PageCount: func(path string) (int, error) { return 5, nil },
+	})
+	ts := httptest.NewServer(app.Handler())
+	defer ts.Close()
+
+	// 预览：5 页 → 3 张纸
+	res, err := http.Get(ts.URL + "/api/preview?name=a.docx&t=abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var pv struct {
+		Ok    bool `json:"ok"`
+		Pages int  `json:"pages"`
+		Plan  []struct {
+			No    int   `json:"no"`
+			Front []int `json:"front"`
+			Back  []int `json:"back"`
+		} `json:"plan"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&pv); err != nil {
+		t.Fatal(err)
+	}
+	if !pv.Ok || pv.Pages != 5 || len(pv.Plan) != 3 {
+		t.Fatalf("预览结果不对：%+v", pv)
+	}
+
+	// 打印已存在的文件
+	body := strings.NewReader(`{"name":"a.docx","duplex":5,"copies":1}`)
+	res2, err := http.Post(ts.URL+"/api/print?t=abc123", "application/json", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res2.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(res2.Body).Decode(&out)
+	if ok, _ := out["ok"].(bool); !ok || printed != "a.docx" {
+		t.Fatalf("按名字打印失败：%v printed=%q", out, printed)
+	}
+
+	// 目录外的文件不能访问
+	res3, _ := http.Get(ts.URL + "/api/preview?name=../etc/passwd&t=abc123")
+	if res3 != nil {
+		res3.Body.Close()
+		if res3.StatusCode != 404 {
+			t.Fatalf("越权访问应该 404，实际 %d", res3.StatusCode)
+		}
+	}
+}

@@ -180,6 +180,8 @@ type Options struct {
 	// 返回一句给人看的说明（含打印机名），为空表示这个平台不支持打印
 	Print       func(path string, duplex, copies int) (string, error)
 	PrinterName func() string // 默认打印机名，用于界面展示
+	// PageCount 数文档页数，用于手机端打印预览；返回 0 表示数不出来
+	PageCount func(path string) (int, error)
 }
 
 type App struct {
@@ -370,6 +372,9 @@ func (a *App) Handler() http.Handler {
 		_, _ = w.Write(png)
 	})
 	mux.HandleFunc("/upload", a.handleUpload)
+	mux.HandleFunc("/api/print", a.handlePrint)
+	mux.HandleFunc("/api/preview", a.handlePreview)
+	mux.HandleFunc("/api/raw", a.handleRaw)
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{
 			"ok": true, "dir": a.store.Dir(), "port": a.Port,
@@ -567,4 +572,148 @@ func HumanSize(n int64) string {
 	default:
 		return fmt.Sprintf("%.2f GB", float64(n)/(1<<30))
 	}
+}
+
+// ---------- 打印预览 / 指定文件打印 ----------
+
+// Sheet 一张纸的正反面页号（手动双面就是按这个顺序打）
+type Sheet struct {
+	No    int   `json:"no"`
+	Front []int `json:"front"`
+	Back  []int `json:"back"`
+}
+
+// BuildPlan 把「总页数」翻译成「第几张纸的正面/反面分别是第几页」
+func BuildPlan(pages int) []Sheet {
+	if pages <= 0 {
+		return nil
+	}
+	sheets := (pages + 1) / 2
+	out := make([]Sheet, 0, sheets)
+	for i := 1; i <= sheets; i++ {
+		front := 2*i - 1
+		back := 2 * i
+		sh := Sheet{No: i, Front: []int{front}}
+		if back <= pages {
+			sh.Back = []int{back}
+		}
+		out = append(out, sh)
+	}
+	return out
+}
+
+// safeFile 只允许访问保存目录里的文件，挡掉 ../ 之类
+func (a *App) safeFile(name string) (string, bool) {
+	base := filepath.Base(strings.TrimSpace(name))
+	if base == "" || base == "." || base == ".." {
+		return "", false
+	}
+	full := filepath.Join(a.store.Dir(), base)
+	if st, err := os.Stat(full); err != nil || st.IsDir() {
+		return "", false
+	}
+	return full, true
+}
+
+func kindOf(name string) string {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".pdf":
+		return "pdf"
+	case ".doc", ".docx", ".rtf":
+		return "word"
+	case ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff":
+		return "image"
+	case ".xls", ".xlsx", ".csv":
+		return "excel"
+	case ".ppt", ".pptx":
+		return "ppt"
+	case ".txt":
+		return "text"
+	}
+	return "other"
+}
+
+// handlePreview 返回页数、用纸数、每张纸正反面页号，供手机端做打印预览
+func (a *App) handlePreview(w http.ResponseWriter, r *http.Request) {
+	if !a.tokenOK(r) {
+		writeJSON(w, 401, map[string]any{"ok": false, "error": "口令错误，请重新扫码配对"})
+		return
+	}
+	name := r.URL.Query().Get("name")
+	full, ok := a.safeFile(name)
+	if !ok {
+		writeJSON(w, 404, map[string]any{"ok": false, "error": "电脑上找不到这个文件"})
+		return
+	}
+	st, _ := os.Stat(full)
+	kind := kindOf(full)
+
+	pages := 0
+	known := false
+	if kind == "image" {
+		pages, known = 1, true
+	} else if a.opts.PageCount != nil {
+		if n, err := a.opts.PageCount(full); err == nil && n > 0 {
+			pages, known = n, true
+		}
+	}
+	out := map[string]any{
+		"ok":    true,
+		"name":  filepath.Base(full),
+		"kind":  kind,
+		"size":  st.Size(),
+		"pages": pages,
+		"known": known,
+		"plan":  BuildPlan(pages),
+	}
+	writeJSON(w, 200, out)
+}
+
+// handleRaw 把文件本身吐出去（图片预览用）
+func (a *App) handleRaw(w http.ResponseWriter, r *http.Request) {
+	if !a.tokenOK(r) {
+		writeJSON(w, 401, map[string]any{"ok": false, "error": "口令错误，请重新扫码配对"})
+		return
+	}
+	full, ok := a.safeFile(r.URL.Query().Get("name"))
+	if !ok {
+		writeJSON(w, 404, map[string]any{"ok": false, "error": "电脑上找不到这个文件"})
+		return
+	}
+	http.ServeFile(w, r, full)
+}
+
+// handlePrint 打印一个已经在电脑上的文件（手机端预览确认后再打）
+func (a *App) handlePrint(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]any{"ok": false, "error": "只接受 POST"})
+		return
+	}
+	if !a.tokenOK(r) {
+		writeJSON(w, 401, map[string]any{"ok": false, "error": "口令错误，请重新扫码配对"})
+		return
+	}
+	var req struct {
+		Name   string `json:"name"`
+		Duplex int    `json:"duplex"`
+		Copies int    `json:"copies"`
+	}
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+	_ = json.Unmarshal(body, &req)
+	if req.Duplex == 0 {
+		req.Duplex = atoiDefault(r.URL.Query().Get("duplex"), 1)
+	}
+	if req.Copies < 1 || req.Copies > 20 {
+		req.Copies = 1
+	}
+	if req.Duplex < 1 || req.Duplex > 6 {
+		req.Duplex = 1
+	}
+	full, ok := a.safeFile(req.Name)
+	if !ok {
+		writeJSON(w, 404, map[string]any{"ok": false, "error": "电脑上找不到这个文件"})
+		return
+	}
+	pr := a.printOne(full, filepath.Base(full), req.Duplex, req.Copies)
+	writeJSON(w, 200, map[string]any{"ok": pr.OK, "print": pr})
 }

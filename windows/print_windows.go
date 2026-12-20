@@ -257,7 +257,13 @@ func sumatraPrint(exe, path, setting string, copies int) error {
 func printPDF(path string, duplex, copies int) (string, error) {
 	exe := findSumatra()
 	if exe == "" {
-		return "", fmt.Errorf("打印 PDF 需要 SumatraPDF：把它放到 LanDrop.exe 同一目录即可（github.com/sumatrapdfreader/sumatrapdf/releases 下载便携版）")
+		// 没装 SumatraPDF 也能打：用 Word / WPS 打开 PDF 再打印（版式可能与原件略有差异）
+		logStep("没找到 SumatraPDF，改用 Word/WPS 打 PDF")
+		msg, werr := printWord(path, duplex, copies)
+		if werr == nil {
+			return msg + "（没装 SumatraPDF，用 Word/WPS 转印，版式可能有细微差别）", nil
+		}
+		return printViaShell(path)
 	}
 	printer := defaultPrinter()
 	if printer == "" {
@@ -422,18 +428,13 @@ func printWord(path string, duplex, copies int) (string, error) {
 	}
 
 	// 手动双面：先数页数，再分两遍打
-	out, err := execPS(ps1, 120*time.Second, "-Path", path, "-Count")
-	if err != nil {
+	n, err := wordPageCount(path)
+	if err != nil || n <= 0 {
 		logStep("数页数失败，退回单面：%v", err)
 		if _, err := execPS(ps1, 180*time.Second, "-Path", path, "-Copies", fmt.Sprint(copies)); err != nil {
 			return printViaShell(path)
 		}
 		return printer + " · 数不出页数，按单面打的", nil
-	}
-	n := 0
-	fmt.Sscanf(strings.TrimSpace(out), "%d", &n)
-	if n <= 0 {
-		return printViaShell(path)
 	}
 	odd := pageList(n, true)
 	even := pageList(n, false)
@@ -451,4 +452,33 @@ func printWord(path string, duplex, copies int) (string, error) {
 		return "", err
 	}
 	return printer + " · " + duplexText(duplex) + "（奇偶页两遍）", nil
+}
+
+// wordPageCount 用 Word/WPS 打开文档数页数（PDF 也能数：Word 会把 PDF 转成文档）
+func wordPageCount(path string) (int, error) {
+	ps1, err := scriptFile("landrop-print-word.ps1", wordPS)
+	if err != nil {
+		return 0, err
+	}
+	out, err := execPS(ps1, 120*time.Second, "-Path", path, "-Count")
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	fmt.Sscanf(strings.TrimSpace(out), "%d", &n)
+	if n <= 0 {
+		return 0, fmt.Errorf("数不出页数")
+	}
+	return n, nil
+}
+
+// pageCountWindows 给打印预览用：图片固定 1 页，Word/PDF 交给 Word 数，其它数不出来返回 0
+func pageCountWindows(path string) (int, error) {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff":
+		return 1, nil
+	case ".pdf", ".doc", ".docx", ".rtf":
+		return wordPageCount(path)
+	}
+	return 0, fmt.Errorf("这个格式数不出页数")
 }

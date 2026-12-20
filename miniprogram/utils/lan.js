@@ -60,10 +60,10 @@ function stampName(prefix, path, i) {
   return prefix + '_' + ts + (i ? '_' + (i + 1) : '') + ext;
 }
 
-function chooseFiles() {
+function chooseFiles(max) {
   return new Promise((resolve) => {
     wx.chooseMessageFile({
-      count: 9,
+      count: max || 9,
       type: 'file',
       success: (res) => resolve(((res && res.tempFiles) || []).map((f) => ({ path: f.path, name: f.name, size: f.size }))),
       fail: () => resolve([]),
@@ -113,7 +113,7 @@ function upload(item, duplex, onProgress) {
           const pr = payload.print;
           let state = saved ? '已保存 ' + saved.name + ' · ' + humanSize(saved.size) : '已保存';
           if (pr) state += pr.ok ? '\n已送印 · ' + pr.msg : '\n没打成：' + pr.msg;
-          resolve({ pct: 100, ok: true, state });
+          resolve({ pct: 100, ok: true, state, saved: saved ? saved.name : item.name });
         } else {
           resolve({ state: '失败：' + (payload.error || 'HTTP ' + res.statusCode) });
         }

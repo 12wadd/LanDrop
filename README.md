@@ -31,7 +31,7 @@
 | 文件类型 | 打印方式 | 双面 | 依赖 |
 | --- | --- | --- | --- |
 | 图片 jpg/png/bmp/gif/tif | 系统自带 GDI+ 排版打印 | 只有一面（按单面打） | 无 |
-| PDF | 优先 SumatraPDF 命令行；没装则 Word/WPS 转印 | ✅ 双面（手动） | SumatraPDF 可选（6MB 绿色单文件，放 `LanDrop.exe` 同目录）；不装靠 Word/WPS，版式可能有细微差别 |
+| PDF | SumatraPDF 命令行 | ✅ 双面（手动） | 需 SumatraPDF（6MB 绿色单文件，放 `LanDrop.exe` 同目录） |
 | doc / docx / rtf | Word（或 WPS）COM 接口 | ✅ 双面（手动） | 需装 Word 或 WPS |
 | xlsx / pptx / txt / 其它 | 系统「打印」谓词，由默认程序打开打印 | ⚠️ 跟随系统默认设置 | 需装对应程序 |
 
@@ -44,7 +44,7 @@ Word 文档走的是 `Word.Application`（或 WPS 的 `KWps.Application`）COM �
 
 - 打印机本身不需要 Wi-Fi：只要它已经装在这台 Windows 上（USB 或局域网共享都行），手机这边就只管发文件
 - 双面是否真正生效取决于打印机有没有双面器；没有的话驱动会自动退回单面
-- PDF 默认走 SumatraPDF（能分奇偶页、能指定单/双面）；没装时自动退回 Word/WPS 打开打印。Windows 自带的 Edge 不行——它只会弹打印对话框，没法无人值守
+- PDF 只走 SumatraPDF：它支持「只打奇数页 / 只打偶数页」，手动双面才做得出来；版式也和原件一致。Word/WPS 转印会重排页面，所以不用它打 PDF。没放 `SumatraPDF.exe` 时 `/ping` 会返回 `"pdf": false`，小程序会在预览里直接提示
 
 接口参数（手机端已经对接好，手写脚本也能用）：
 
@@ -72,6 +72,7 @@ POST /upload?fn=合同.pdf&print=1&duplex=2
 | 接口 | 作用 |
 | --- | --- |
 | `GET /api/preview?name=<文件名>` | 返回页数 `pages`、是否数得出 `known`、每张纸的 `plan` |
+| `GET /ping` | 含 `print`、`printer`、`pdf`（是否已具备 SumatraPDF） |
 | `GET /api/raw?name=<文件名>` | 原样输出文件（图片预览用） |
 | `POST /api/print` | body `{"name":"x.pdf","duplex":5,"copies":1}`，打印电脑上已有的文件 |
 

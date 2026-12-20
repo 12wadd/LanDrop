@@ -16,6 +16,7 @@ Page({
     sheets: [],
     more: 0,
     paperText: '',
+    pdfReady: true,
   },
 
   onShow() {
@@ -28,7 +29,7 @@ Page({
 
     lan
       .ping()
-      .then((d) => this.setData({ printer: d.printer || '' }))
+      .then((d) => this.setData({ printer: d.printer || '', pdfReady: d.pdf !== false }))
       .catch(() => this.setData({ printer: '' }));
   },
 
@@ -106,8 +107,10 @@ Page({
               ? lan.base() + '/api/raw?name=' + encodeURIComponent(d.name) + '&t=' + encodeURIComponent(lan.token())
               : '',
           paperText: d.known ? this.paperText(this.data.mode, d.pages) : '',
-          msg: '',
-          msgType: '',
+          msg: d.kind === 'pdf' && !this.data.pdfReady
+            ? '电脑上没找到 SumatraPDF，这个 PDF 打不出来：把 SumatraPDF.exe 放到 LanDrop.exe 同一目录再试'
+            : '',
+          msgType: d.kind === 'pdf' && !this.data.pdfReady ? 'err' : '',
         });
       },
       fail: () => this.setData({ busy: false, msg: '读预览失败：电脑没响应', msgType: 'err' }),

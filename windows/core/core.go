@@ -182,6 +182,8 @@ type Options struct {
 	PrinterName func() string // 默认打印机名，用于界面展示
 	// PageCount 数文档页数，用于手机端打印预览；返回 0 表示数不出来
 	PageCount func(path string) (int, error)
+	// PDFReady PDF 打印条件是否具备（有没有找到 SumatraPDF），给手机端提前提示
+	PDFReady func() bool
 }
 
 type App struct {
@@ -354,6 +356,9 @@ func (a *App) Handler() http.Handler {
 			"print": a.opts.Print != nil}
 		if a.opts.PrinterName != nil {
 			out["printer"] = a.opts.PrinterName()
+		}
+		if a.opts.PDFReady != nil {
+			out["pdf"] = a.opts.PDFReady()
 		}
 		writeJSON(w, 200, out)
 	})

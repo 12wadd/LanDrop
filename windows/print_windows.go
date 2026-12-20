@@ -257,13 +257,7 @@ func sumatraPrint(exe, path, setting string, copies int) error {
 func printPDF(path string, duplex, copies int) (string, error) {
 	exe := findSumatra()
 	if exe == "" {
-		// 没装 SumatraPDF 也能打：用 Word / WPS 打开 PDF 再打印（版式可能与原件略有差异）
-		logStep("没找到 SumatraPDF，改用 Word/WPS 打 PDF")
-		msg, werr := printWord(path, duplex, copies)
-		if werr == nil {
-			return msg + "（没装 SumatraPDF，用 Word/WPS 转印，版式可能有细微差别）", nil
-		}
-		return printViaShell(path)
+		return "", fmt.Errorf("打印 PDF 需要 SumatraPDF：下载便携版（约 6MB，免安装）后把 SumatraPDF.exe 放到 LanDrop.exe 同一目录。下载地址 https://www.sumatrapdfreader.org/download-free-pdf-viewer")
 	}
 	printer := defaultPrinter()
 	if printer == "" {

@@ -1,0 +1,27 @@
+<view class="page">
+
+  <view class="card">
+    <view class="card-title">发送到电脑</view>
+    <button class="btn btn-primary" bindtap="pickFiles">从微信聊天选择文件</button>
+    <button class="btn btn-soft" bindtap="pickMedia">选手机相册 / 拍照</button>
+    <view class="tip">只上传保存，不打印。要打印请回上一页选「在线打印」。</view>
+  </view>
+
+  <view class="card" wx:if="{{queue.length}}">
+    <view class="card-head">
+      <text class="card-title flush">传输记录</text>
+      <text class="link muted" bindtap="clearQueue">清空</text>
+    </view>
+    <view class="item" wx:for="{{queue}}" wx:key="id">
+      <view class="item-top">
+        <text class="name">{{item.name}}</text>
+        <text class="size">{{item.sizeText}}</text>
+      </view>
+      <view class="bar">
+        <view class="fill {{item.ok ? 'ok' : ''}}" style="width:{{item.pct}}%"></view>
+      </view>
+      <text class="item-state {{item.ok ? 'ok' : ''}}">{{item.state}}</text>
+    </view>
+  </view>
+
+</view>

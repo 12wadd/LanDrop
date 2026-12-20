@@ -1,0 +1,134 @@
+/* ============ 主界面：两个入口 ============ */
+
+.menu {
+  margin-bottom: 8rpx;
+}
+
+.menu-card {
+  display: flex;
+  align-items: center;
+  background: #ffffff;
+  border-radius: 26rpx;
+  padding: 32rpx 28rpx;
+  margin-bottom: 22rpx;
+  box-shadow: 0 8rpx 30rpx rgba(17, 24, 39, 0.05);
+}
+
+.menu-hover {
+  background: #f9fafb;
+}
+
+/* 图标底座 */
+.menu-ico {
+  flex-shrink: 0;
+  width: 96rpx;
+  height: 96rpx;
+  border-radius: 24rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ico-blue {
+  background: #eef2ff;
+}
+
+.ico-green {
+  background: #e9f7f0;
+}
+
+/* 文件图标：一张纸 + 向上箭头 */
+.ico-file {
+  position: relative;
+  width: 38rpx;
+  height: 46rpx;
+  box-sizing: border-box;
+  border: 4rpx solid #1e3a8a;
+  border-radius: 8rpx;
+  background: #ffffff;
+}
+
+.ico-file::after {
+  content: "↑";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26rpx;
+  font-weight: 700;
+  line-height: 1;
+  color: #1e3a8a;
+}
+
+/* 打印机图标：机身 + 上盖 + 出纸 */
+.ico-print {
+  position: relative;
+  width: 46rpx;
+  height: 36rpx;
+  box-sizing: border-box;
+  border: 4rpx solid #065f46;
+  border-radius: 8rpx;
+  background: #ffffff;
+}
+
+.ico-print::before {
+  content: "";
+  position: absolute;
+  left: 8rpx;
+  right: 8rpx;
+  top: -13rpx;
+  height: 13rpx;
+  box-sizing: border-box;
+  border: 4rpx solid #065f46;
+  border-bottom: none;
+  border-radius: 4rpx 4rpx 0 0;
+  background: #ffffff;
+}
+
+.ico-print::after {
+  content: "";
+  position: absolute;
+  left: 8rpx;
+  right: 8rpx;
+  bottom: -13rpx;
+  height: 13rpx;
+  box-sizing: border-box;
+  border: 4rpx solid #065f46;
+  border-radius: 0 0 4rpx 4rpx;
+  background: #ffffff;
+}
+
+.menu-txt {
+  flex: 1;
+  margin-left: 24rpx;
+  text-align: left;
+}
+
+.menu-t {
+  font-size: 32rpx;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #111827;
+}
+
+.menu-s {
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  line-height: 1.5;
+  color: #6b7280;
+}
+
+/* 右侧小箭头 */
+.menu-arrow {
+  flex-shrink: 0;
+  width: 16rpx;
+  height: 16rpx;
+  margin-left: 10rpx;
+  border-top: 3rpx solid #d1d5db;
+  border-right: 3rpx solid #d1d5db;
+  transform: rotate(45deg);
+}

@@ -12,7 +12,7 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `miniprogram/` | 微信小程序（导入微信开发者工具即可运行） |
+| `miniprogram/` | 微信小程序：首页扫码连接电脑 → 主界面「上传文件 / 在线打印」两级结构（导入微信开发者工具即可运行） |
 | `windows/` | Windows 接收端（Go + Win32 API，无第三方 GUI 库） |
 | `windows/print_windows.go` | 打印实现：图片走 GDI+、PDF 走 SumatraPDF、其它走系统打印谓词 |
 | `windows/core/` | 与平台无关的核心：口令、目录、存储、HTTP 路由、二维码、原名解析（含单元测试） |

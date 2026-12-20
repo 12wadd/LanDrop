@@ -1,0 +1,53 @@
+<view class="page">
+
+  <!-- 连接状态 -->
+  <view class="conn">
+    <view class="conn-top">
+      <view class="pulse {{statusType}}"></view>
+      <text class="conn-host">{{host || '未连接'}}</text>
+    </view>
+    <view class="conn-state {{statusType}}">{{status}}</view>
+    <view class="conn-state" wx:if="{{dir}}">文件保存到：{{dir}}</view>
+    <view class="conn-actions">
+      <text class="link" bindtap="refresh">重新检测</text>
+      <text class="dot-sep">·</text>
+      <text class="link" bindtap="rescan">换个电脑</text>
+      <text class="dot-sep">·</text>
+      <text class="link muted" bindtap="unpair">断开</text>
+    </view>
+  </view>
+
+  <!-- 两个入口 -->
+  <view class="menu">
+    <view class="menu-card" bindtap="goFiles" hover-class="menu-hover">
+      <view class="menu-ico ico-blue">
+        <view class="ico-file"></view>
+      </view>
+      <view class="menu-txt">
+        <view class="menu-t">上传文件</view>
+        <view class="menu-s">把手机里的文件存到电脑</view>
+      </view>
+      <view class="menu-arrow"></view>
+    </view>
+
+    <view class="menu-card" bindtap="goPrint" hover-class="menu-hover">
+      <view class="menu-ico ico-green">
+        <view class="ico-print"></view>
+      </view>
+      <view class="menu-txt">
+        <view class="menu-t">在线打印</view>
+        <view class="menu-s">选单面 / 双面，电脑直接打</view>
+      </view>
+      <view class="menu-arrow"></view>
+    </view>
+  </view>
+
+  <view class="tip" wx:if="{{printer}}">打印机：{{printer}}</view>
+  <view class="tip" wx:elif="{{statusType == 'ok'}}">电脑端没报上打印机名，打印时用默认打印机</view>
+
+  <view class="foot">
+    <text class="foot-line">局域网直连，不经过任何服务器</text>
+    <text class="foot-line">仅开发版 / 体验版可用</text>
+  </view>
+
+</view>

@@ -1,12 +1,11 @@
 <view class="page">
 
-  <!-- ========== 未配对 ========== -->
-  <view class="hero" wx:if="{{!paired}}">
+  <view class="hero">
     <view class="hero-pill">无需服务器 · 同一 Wi-Fi</view>
-    <view class="hero-title">扫一下就连上</view>
+    <view class="hero-title">扫一下就连上电脑</view>
     <view class="hero-sub">电脑上打开接收端，把屏幕上的二维码对准这里，之后不用再填任何地址。</view>
 
-    <button class="btn btn-primary" bindtap="scan">扫电脑上的二维码</button>
+    <button class="btn btn-primary" bindtap="scan" disabled="{{busy}}">扫电脑上的二维码</button>
 
     <view class="steps">
       <view class="step">
@@ -21,9 +20,11 @@
       <view class="step-line"></view>
       <view class="step">
         <text class="step-n">3</text>
-        <text class="step-t">选文件发送</text>
+        <text class="step-t">上传或打印</text>
       </view>
     </view>
+
+    <view class="conn-state {{statusType}}" wx:if="{{status}}">{{status}}</view>
 
     <view class="hero-foot">
       <text class="link" bindtap="toggleManual">扫码不方便？手动配对</text>
@@ -33,66 +34,6 @@
       <input class="input" value="{{manualBase}}" placeholder="电脑地址，如 192.168.1.11:8848" bindinput="onManualBase" />
       <input class="input" value="{{manualToken}}" placeholder="口令（面板上有，可留空试）" bindinput="onManualToken" />
       <button class="btn btn-dark" bindtap="manualPair">连接</button>
-    </view>
-  </view>
-
-  <!-- ========== 已配对 ========== -->
-  <view class="conn" wx:if="{{paired}}">
-    <view class="conn-top">
-      <view class="pulse {{statusType}}"></view>
-      <text class="conn-host">{{host}}</text>
-    </view>
-    <view class="conn-state {{statusType}}">{{status || '未连接'}}</view>
-    <view class="conn-actions">
-      <text class="link" bindtap="check">重新检测</text>
-      <text class="dot-sep">·</text>
-      <text class="link" bindtap="scan">换个电脑</text>
-      <text class="dot-sep">·</text>
-      <text class="link muted" bindtap="unpair">解除</text>
-    </view>
-  </view>
-
-  <!-- ========== 发送 ========== -->
-  <view class="card">
-    <view class="card-title">发送到电脑</view>
-    <button class="btn btn-primary" bindtap="pickFiles">从微信聊天选择文件</button>
-    <button class="btn btn-soft" bindtap="pickMedia">选手机相册 / 拍照</button>
-    <view class="tip">手机和电脑要连同一个 Wi-Fi，接收端保持运行。</view>
-  </view>
-
-  <!-- ========== 打印 ========== -->
-  <view class="card">
-    <view class="card-title">打印</view>
-    <view class="tip">选好后再发送，电脑那边收到就自动打。打印机没有自动双面器就选「手动 · 翻长边」；打一面后按电脑提示翻纸，第二面倒了就换「翻短边」。</view>
-    <view class="opts">
-      <view class="opt {{printMode == 0 ? 'on' : ''}}" data-mode="0" bindtap="pickPrint">不打印</view>
-      <view class="opt {{printMode == 1 ? 'on' : ''}}" data-mode="1" bindtap="pickPrint">单面</view>
-      <view class="opt {{printMode == 2 ? 'on' : ''}}" data-mode="2" bindtap="pickPrint">双面 · 长边</view>
-      <view class="opt {{printMode == 3 ? 'on' : ''}}" data-mode="3" bindtap="pickPrint">双面 · 短边</view>
-      <view class="opt {{printMode == 5 ? 'on' : ''}}" data-mode="5" bindtap="pickPrint">手动 · 翻长边</view>
-      <view class="opt {{printMode == 6 ? 'on' : ''}}" data-mode="6" bindtap="pickPrint">手动 · 翻短边</view>
-    </view>
-    <view class="tip" wx:if="{{printMode > 0 && printer}}">打印机：{{printer}}</view>
-    <view class="tip" wx:if="{{printMode > 0 && !printer}}">用电脑的默认打印机</view>
-    <view class="tip" wx:if="{{printMode == 5}}">打第一面后，把整叠纸左右翻面放回</view>
-    <view class="tip" wx:if="{{printMode == 6}}">打第一面后，把整叠纸上下翻面放回（第二面倒了就换翻长边）</view>
-  </view>
-
-  <!-- ========== 记录 ========== -->
-  <view class="card" wx:if="{{queue.length}}">
-    <view class="card-head">
-      <text class="card-title flush">传输记录</text>
-      <text class="link muted" bindtap="clearQueue">清空</text>
-    </view>
-    <view class="item" wx:for="{{queue}}" wx:key="id">
-      <view class="item-top">
-        <text class="name">{{item.name}}</text>
-        <text class="size">{{item.sizeText}}</text>
-      </view>
-      <view class="bar">
-        <view class="fill {{item.ok ? 'ok' : ''}}" style="width:{{item.pct}}%"></view>
-      </view>
-      <text class="item-state {{item.ok ? 'ok' : ''}}">{{item.state}}</text>
     </view>
   </view>
 

@@ -25,8 +25,9 @@ import (
 
 const (
 	duplexSimplex    = 1 // 单面
-	duplexVertical   = 2 // 双面 · 长边翻转（像书本）
-	duplexHorizontal = 3 // 双面 · 短边翻转（像便签本）
+	duplexVertical   = 2 // 双面 · 长边翻转（像书本，需要打印机有自动双面器）
+	duplexHorizontal = 3 // 双面 · 短边翻转（像便签本，同上）
+	duplexManual     = 4 // 手动双面：先打奇数页，提示翻纸，再打偶数页
 )
 
 var (
@@ -40,6 +41,8 @@ func duplexText(d int) string {
 		return "双面·长边翻转"
 	case duplexHorizontal:
 		return "双面·短边翻转"
+	case duplexManual:
+		return "手动双面（奇偶页两遍）"
 	default:
 		return "单面"
 	}
@@ -146,6 +149,10 @@ func scriptFile(name, body string) (string, error) {
 }
 
 func printImage(path string, duplex, copies int) (string, error) {
+	manual := duplex == duplexManual
+	if manual {
+		duplex = duplexSimplex
+	}
 	ps1, err := scriptFile("landrop-print-image.ps1", imagePS)
 	if err != nil {
 		return "", fmt.Errorf("写打印脚本失败：%v", err)
@@ -175,6 +182,9 @@ func printImage(path string, duplex, copies int) (string, error) {
 	if printer == "" {
 		printer = "默认打印机"
 	}
+	if manual {
+		return printer + " · 图片只有一面，按单面打印", nil
+	}
 	return printer + " · " + duplexText(duplex), nil
 }
 
@@ -203,18 +213,8 @@ func findSumatra() string {
 	return ""
 }
 
-func printPDF(path string, duplex, copies int) (string, error) {
-	exe := findSumatra()
-	if exe == "" {
-		return "", fmt.Errorf("打印 PDF 需要 SumatraPDF：把它放到 LanDrop.exe 同一目录即可（github.com/sumatrapdfreader/sumatrapdf/releases 下载便携版）")
-	}
-	setting := "simplex"
-	switch duplex {
-	case duplexVertical:
-		setting = "duplexlong"
-	case duplexHorizontal:
-		setting = "duplexshort"
-	}
+// sumatraPrint 让 SumatraPDF 按指定页面设置打一遍
+func sumatraPrint(exe, path, setting string, copies int) error {
 	if copies > 1 {
 		setting = fmt.Sprintf("%s,%dx", setting, copies)
 	}
@@ -224,20 +224,74 @@ func printPDF(path string, duplex, copies int) (string, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
-		return "", fmt.Errorf("打印超时，请检查打印机状态")
+		return fmt.Errorf("打印超时，请检查打印机状态")
 	}
 	if err != nil {
 		msg := firstLine(strings.TrimSpace(string(out)))
 		if msg == "" {
 			msg = err.Error()
 		}
-		return "", fmt.Errorf("SumatraPDF 打印失败：%s", msg)
+		return fmt.Errorf("SumatraPDF 打印失败：%s", msg)
+	}
+	return nil
+}
+
+func printPDF(path string, duplex, copies int) (string, error) {
+	exe := findSumatra()
+	if exe == "" {
+		return "", fmt.Errorf("打印 PDF 需要 SumatraPDF：把它放到 LanDrop.exe 同一目录即可（github.com/sumatrapdfreader/sumatrapdf/releases 下载便携版）")
 	}
 	printer := defaultPrinter()
 	if printer == "" {
 		printer = "默认打印机"
 	}
+
+	// 手动双面：打印机没有自动双面器时走这条路
+	if duplex == duplexManual {
+		if err := sumatraPrint(exe, path, "odd", copies); err != nil {
+			return "", err
+		}
+		waitQueueEmpty(printer, 300*time.Second)
+		messageBox(0,
+			"第一面已经打完（奇数页）。\n\n"+
+				"把整叠纸翻面、放回进纸盒，然后点「确定」继续打第二面。\n"+
+				"（如果第一面只打了一张，直接翻回来即可）",
+			"手动双面 · 请翻纸", mbOK|mbIconInfo)
+		if err := sumatraPrint(exe, path, "even", copies); err != nil {
+			return "", err
+		}
+		return printer + " · 手动双面（奇偶页两遍）", nil
+	}
+
+	setting := "simplex"
+	switch duplex {
+	case duplexVertical:
+		setting = "duplexlong"
+	case duplexHorizontal:
+		setting = "duplexshort"
+	}
+	if err := sumatraPrint(exe, path, setting, copies); err != nil {
+		return "", err
+	}
 	return printer + " · " + duplexText(duplex), nil
+}
+
+// waitQueueEmpty 等打印队列排空，再提示用户翻纸；查不到队列就返回
+func waitQueueEmpty(printer string, timeout time.Duration) bool {
+	name := strings.ReplaceAll(printer, "'", "''")
+	script := fmt.Sprintf(`(Get-PrintJob -PrinterName '%s' -ErrorAction SilentlyContinue | Measure-Object).Count`, name)
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		out, err := runPowerShell(script, 15*time.Second)
+		if err != nil {
+			return false
+		}
+		if strings.TrimSpace(out) == "0" {
+			return true
+		}
+		time.Sleep(1500 * time.Millisecond)
+	}
+	return false
 }
 
 // ---------- 其它格式：交给系统默认程序 ----------
@@ -252,5 +306,5 @@ func printViaShell(path string) (string, error) {
 	if printer == "" {
 		printer = "默认打印机"
 	}
-	return printer + " · 双面跟随系统默认设置", nil
+	return printer + " · 双面跟随系统默认设置（手动双面只支持 PDF）", nil
 }

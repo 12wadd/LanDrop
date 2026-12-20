@@ -43,7 +43,7 @@ Page({
     showManual: false,
     manualBase: '',
     manualToken: '',
-    printMode: 0, // 0 不打印，1 单面，2 双面长边，3 双面短边
+    printMode: 0, // 0 不打印，1 单面，2 双面长边，3 双面短边，4 手动双面
     printer: '',
   },
 

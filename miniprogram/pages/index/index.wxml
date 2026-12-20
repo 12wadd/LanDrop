@@ -63,12 +63,13 @@
   <!-- ========== 打印 ========== -->
   <view class="card">
     <view class="card-title">打印</view>
-    <view class="tip">选好后再发送，电脑那边收到就自动打。PDF / 图片支持双面，其它格式跟随电脑默认设置。</view>
+    <view class="tip">选好后再发送，电脑那边收到就自动打。打印机没有自动双面器就选「手动双面」，打一面后按电脑提示翻纸。</view>
     <view class="opts">
       <view class="opt {{printMode == 0 ? 'on' : ''}}" data-mode="0" bindtap="pickPrint">不打印</view>
       <view class="opt {{printMode == 1 ? 'on' : ''}}" data-mode="1" bindtap="pickPrint">单面</view>
       <view class="opt {{printMode == 2 ? 'on' : ''}}" data-mode="2" bindtap="pickPrint">双面 · 长边</view>
       <view class="opt {{printMode == 3 ? 'on' : ''}}" data-mode="3" bindtap="pickPrint">双面 · 短边</view>
+      <view class="opt {{printMode == 4 ? 'on' : ''}}" data-mode="4" bindtap="pickPrint">手动双面</view>
     </view>
     <view class="tip" wx:if="{{printMode > 0 && printer}}">打印机：{{printer}}</view>
     <view class="tip" wx:if="{{printMode > 0 && !printer}}">用电脑的默认打印机</view>

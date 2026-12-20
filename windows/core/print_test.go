@@ -141,3 +141,28 @@ func TestUploadWithoutPrintKeepsOldBehavior(t *testing.T) {
 		t.Fatal("文件没落盘")
 	}
 }
+
+func TestUploadManualDuplexPassesThrough(t *testing.T) {
+	isolateConfig(t)
+	dir := t.TempDir()
+	got := 0
+	app := New(Options{
+		Port:  18084,
+		Dir:   dir,
+		Token: "abc123",
+		Print: func(path string, duplex, copies int) (string, error) {
+			got = duplex
+			return "打印机B · 手动双面", nil
+		},
+	})
+	ts := httptest.NewServer(app.Handler())
+	defer ts.Close()
+
+	out := uploadPrint(t, ts, "abc123", "manual.pdf", 1, 4, []byte("%PDF-1.4"))
+	if ok, _ := out["ok"].(bool); !ok {
+		t.Fatalf("上传失败: %v", out)
+	}
+	if got != 4 {
+		t.Fatalf("手动双面(4) 被吃掉了，实际传下去的是 %d", got)
+	}
+}

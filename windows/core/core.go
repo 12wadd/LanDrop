@@ -465,7 +465,7 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 	// 打印参数：?print=1 / X-Print: 1，duplex 1=单面 2=双面长边 3=双面短边
 	wantPrint := r.URL.Query().Get("print") == "1" || r.Header.Get("X-Print") == "1"
 	duplex := atoiDefault(r.URL.Query().Get("duplex"), 1)
-	if duplex < 1 || duplex > 3 {
+	if duplex < 1 || duplex > 4 { // 4 = 手动双面（先奇后偶，中途要翻纸）
 		duplex = 1
 	}
 	copies := atoiDefault(r.URL.Query().Get("copies"), 1)

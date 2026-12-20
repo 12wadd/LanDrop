@@ -105,6 +105,8 @@ func printFileWindows(path string, duplex, copies int) (string, error) {
 		return printPDF(path, duplex, copies)
 	case ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff":
 		return printImage(path, duplex, copies)
+	case ".doc", ".docx", ".rtf":
+		return printWord(path, duplex, copies)
 	default:
 		return printViaShell(path)
 	}
@@ -252,11 +254,7 @@ func printPDF(path string, duplex, copies int) (string, error) {
 			return "", err
 		}
 		waitQueueEmpty(printer, 300*time.Second)
-		messageBox(0,
-			"第一面已经打完（奇数页）。\n\n"+
-				"把整叠纸翻面、放回进纸盒，然后点「确定」继续打第二面。\n"+
-				"（如果第一面只打了一张，直接翻回来即可）",
-			"手动双面 · 请翻纸", mbOK|mbIconInfo)
+		promptFlip()
 		if err := sumatraPrint(exe, path, "even", copies); err != nil {
 			return "", err
 		}
@@ -307,4 +305,128 @@ func printViaShell(path string) (string, error) {
 		printer = "默认打印机"
 	}
 	return printer + " · 双面跟随系统默认设置（手动双面只支持 PDF）", nil
+}
+
+// ---------- Word / WPS（doc、docx、rtf） ----------
+
+// promptFlip 手动双面时提示用户翻纸
+func promptFlip() {
+	messageBox(0,
+		"第一面已经打完（奇数页）。\n\n"+
+			"把整叠纸翻面、放回进纸盒，然后点「确定」继续打第二面。\n"+
+			"（如果第一面只打了一张，直接翻回来即可）",
+		"手动双面 · 请翻纸", mbOK|mbIconInfo)
+}
+
+const wordPS = `param([string]$Path,[string]$Pages='',[int]$Copies=1,[switch]$Count)
+$ErrorActionPreference = 'Stop'
+$app = $null
+foreach ($id in @('Word.Application','KWps.Application')) {
+  try { $app = New-Object -ComObject $id; break } catch { }
+}
+if ($app -eq $null) { throw '没有装 Word 或 WPS' }
+try { $app.Visible = $false } catch { }
+try { $app.DisplayAlerts = 0 } catch { }
+$doc = $app.Documents.Open($Path, $false, $true)
+if ($Count) {
+  $n = $doc.ComputeStatistics(2)
+  $doc.Close(0)
+  try { $app.Quit() } catch { }
+  Write-Output $n
+  exit 0
+}
+if ($Pages -ne '') {
+  $doc.PrintOut([ref]$false,[ref]$false,[ref]0,[ref]'',[ref]0,[ref]0,[ref]0,[ref]$Copies,[ref]$Pages)
+} else {
+  $doc.PrintOut([ref]$false,[ref]$false,[ref]0,[ref]'',[ref]0,[ref]0,[ref]0,[ref]$Copies)
+}
+$doc.Close(0)
+try { $app.Quit() } catch { }
+Write-Output 'ok'
+`
+
+func execPS(ps1 string, timeout time.Duration, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	all := append([]string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps1}, args...)
+	cmd := exec.CommandContext(ctx, "powershell.exe", all...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("调用 Word 超时（文档可能太大或 Word 弹了对话框）")
+	}
+	if err != nil {
+		if text == "" {
+			text = err.Error()
+		}
+		return "", fmt.Errorf("%s", firstLine(text))
+	}
+	return text, nil
+}
+
+// pageList 生成 "1,3,5" 这样的页码范围字符串（Word 的 Pages 参数用）
+func pageList(n int, odd bool) string {
+	var b strings.Builder
+	for i := 1; i <= n; i++ {
+		if (i%2 == 1) != odd {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprint(&b, i)
+	}
+	return b.String()
+}
+
+func printWord(path string, duplex, copies int) (string, error) {
+	printer := defaultPrinter()
+	if printer == "" {
+		printer = "默认打印机"
+	}
+	ps1, err := scriptFile("landrop-print-word.ps1", wordPS)
+	if err != nil {
+		return printViaShell(path)
+	}
+
+	// 普通打印：单面 / 由驱动默认
+	if duplex != duplexManual {
+		if _, err := execPS(ps1, 180*time.Second, "-Path", path, "-Copies", fmt.Sprint(copies)); err != nil {
+			logStep("Word 打印失败，退回系统打印：%v", err)
+			return printViaShell(path)
+		}
+		return printer + " · Word 打好了（双面由 Word/驱动默认决定）", nil
+	}
+
+	// 手动双面：先数页数，再分两遍打
+	out, err := execPS(ps1, 120*time.Second, "-Path", path, "-Count")
+	if err != nil {
+		logStep("数页数失败，退回单面：%v", err)
+		if _, err := execPS(ps1, 180*time.Second, "-Path", path, "-Copies", fmt.Sprint(copies)); err != nil {
+			return printViaShell(path)
+		}
+		return printer + " · 数不出页数，按单面打的", nil
+	}
+	n := 0
+	fmt.Sscanf(strings.TrimSpace(out), "%d", &n)
+	if n <= 0 {
+		return printViaShell(path)
+	}
+	odd := pageList(n, true)
+	even := pageList(n, false)
+	if odd != "" {
+		if _, err := execPS(ps1, 300*time.Second, "-Path", path, "-Pages", odd, "-Copies", fmt.Sprint(copies)); err != nil {
+			return "", err
+		}
+		waitQueueEmpty(printer, 300*time.Second)
+	}
+	if even == "" {
+		return printer + " · 只有一页，按单面打的", nil
+	}
+	promptFlip()
+	if _, err := execPS(ps1, 300*time.Second, "-Path", path, "-Pages", even, "-Copies", fmt.Sprint(copies)); err != nil {
+		return "", err
+	}
+	return printer + " · 手动双面（奇偶页两遍）", nil
 }

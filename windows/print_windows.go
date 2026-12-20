@@ -703,6 +703,8 @@ func mapPSError(text string) string {
 		return "没找到默认打印机，请先在系统里设好默认打印机"
 	case strings.Contains(text, "ERR:SETDUPLEX"):
 		return "改不了打印机默认设置（可能没有管理员权限）"
+	case strings.Contains(text, "ERR:TOPDF"):
+		return "WPS 没能把文档转成 PDF（可能是文档损坏或 WPS 弹了对话框）"
 	}
 	return ""
 }
@@ -728,21 +730,17 @@ func printWord(path string, duplex, copies int) (string, error) {
 		printer = "默认打印机"
 	}
 
-	// 双面（含手动双面）：不自己算奇偶页，而是把「双面」写进打印机默认设置，
-	// 让 Word 打一个普通任务，由打印机驱动自己完成正面/翻纸提示/背面。
-	// 这就是 WPS 里选双面时驱动会弹翻纸提示的原因，也是 PrintHub 那种效果。
+	// 双面：WPS/Word 的 COM 打印不吃「双面」这个属性（改打印机默认设置也会被
+	// WPS 自己缓存的打印配置盖掉，实测四张纸连打、驱动不弹窗），所以改成：
+	// 先用 WPS 自己把文档导出成 PDF（版式跟打印一致），再用 SumatraPDF 带着
+	// duplex 设置打——这才是真正把双面属性交给打印机驱动的那条路。
 	if duplex != duplexSimplex {
-		msg, err, delegated := wordByDriverDuplex(path, duplex, copies)
-		if delegated && err == nil {
+		if msg, err, ok := wordViaPDF(path, duplex, copies); ok {
 			return printer + " · " + msg, nil
+		} else if err != nil {
+			logStep("Word 转 PDF 后打印失败：%v", err)
 		}
-		if err != nil {
-			logStep("交给驱动双面失败：%v", err)
-			if !isManual(duplex) {
-				return "", err
-			}
-		}
-		logStep("改不了打印机默认双面设置，退回自己分两遍")
+		logStep("转 PDF 那条路走不通，退回自己分两遍")
 	}
 
 	ps1, err := scriptFile("landrop-print-word.ps1", wordPS)
@@ -787,6 +785,64 @@ func printWord(path string, duplex, copies int) (string, error) {
 		return "", err
 	}
 	return printer + " · " + duplexText(duplex) + fmt.Sprintf("（%d 页 · 先打 %s，翻纸后打 %s）", n, odd, even), nil
+}
+
+// wordToPDFPS 用 WPS/Word 自己把文档导出成 PDF（版式跟它打印出来的一致）
+const wordToPDFPS = `param([string]$Path,[string]$Out)
+$ErrorActionPreference = 'Stop'
+if (Test-Path $Out) { Remove-Item $Out -Force }
+$app = $null
+foreach ($id in @('KWps.Application','Word.Application')) {
+  try { $app = New-Object -ComObject $id; break } catch { }
+}
+if ($app -eq $null) { Write-Output 'ERR:NOOFFICE'; exit 3 }
+try { $app.Visible = $false } catch { }
+try { $app.DisplayAlerts = 0 } catch { }
+$doc = $null
+try { $doc = $app.Documents.Open($Path, $false, $true) } catch { $doc = $app.Documents.Open($Path) }
+$done = $false
+try { $doc.ExportAsFixedFormat($Out, 17); $done = $true } catch { }
+if (-not $done) {
+  try { $doc.SaveAs($Out, 17); $done = $true } catch { }
+}
+try { $doc.Close(0) } catch { }
+try { $app.Quit() } catch { }
+if (-not (Test-Path $Out)) { Write-Output 'ERR:TOPDF'; exit 6 }
+Write-Output 'ok'
+`
+
+// wordViaPDF 把 Word/WPS 文档转成临时 PDF，再用 SumatraPDF 带 duplex 设置打印，
+// 双面属性由 SumatraPDF 写进打印任务，打印机驱动自己弹翻纸提示。
+func wordViaPDF(path string, duplex, copies int) (string, error, bool) {
+	exe := findSumatra()
+	if exe == "" {
+		return "", fmt.Errorf("没有 SumatraPDF"), false
+	}
+	ps1, err := scriptFile("landrop-word-topdf.ps1", wordToPDFPS)
+	if err != nil {
+		return "", err, false
+	}
+	dir, err := os.MkdirTemp("", "landrop-topdf")
+	if err != nil {
+		return "", err, false
+	}
+	defer os.RemoveAll(dir)
+	out := filepath.Join(dir, "landrop-print.pdf")
+	if _, err := execPS(ps1, 300*time.Second, "-Path", path, "-Out", out); err != nil {
+		return "", err, false
+	}
+	if st, err := os.Stat(out); err != nil || st.Size() == 0 {
+		return "", fmt.Errorf("转出来的 PDF 是空的"), false
+	}
+	setting := "duplexlong"
+	switch duplex {
+	case duplexHorizontal, duplexManualShort:
+		setting = "duplexshort"
+	}
+	if err := sumatraPrint(exe, out, setting, copies); err != nil {
+		return "", err, true
+	}
+	return duplexText(duplex) + "（WPS 转 PDF 后交给打印机驱动，翻纸提示由驱动弹出）", nil, true
 }
 
 // wordByDriverDuplex 把双面设置临时写进打印机默认设置，让 Word 打一个任务，

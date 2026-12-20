@@ -139,7 +139,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $ps = New-Object System.Drawing.Printing.PrinterSettings
 $name = $ps.PrinterName
-if (-not $name) { throw '没有找到默认打印机' }
+if (-not $name) { Write-Output 'ERR:NOPRINTER'; exit 3 }
 $doc = New-Object System.Drawing.Printing.PrintDocument
 $doc.PrinterSettings.PrinterName = $name
 try { $doc.PrinterSettings.Duplex = [System.Drawing.Printing.Duplex]$Duplex } catch { }
@@ -162,9 +162,15 @@ $script:src.Dispose()
 Write-Output $name
 `
 
+// scriptFile 把脚本写到临时目录。
+// 必须写 UTF-8 BOM + CRLF：Windows PowerShell 5.1 读没有 BOM 的文件会按 GBK 解码，
+// 中文注释会吞掉换行符，导致语法错误（报的就是 .ps1 某一行 “意外的标记”）。
 func scriptFile(name, body string) (string, error) {
 	p := filepath.Join(os.TempDir(), name)
-	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+	body = strings.ReplaceAll(body, "\r\n", "\n")
+	body = strings.ReplaceAll(body, "\n", "\r\n")
+	data := append([]byte{0xEF, 0xBB, 0xBF}, []byte(body)...)
+	if err := os.WriteFile(p, data, 0o644); err != nil {
 		return "", err
 	}
 	return p, nil
@@ -407,7 +413,7 @@ function AwaitAct($act) {
 $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($In)) ([Windows.Storage.StorageFile])
 $doc = Await ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file)) ([Windows.Data.Pdf.PdfDocument])
 if ($Count) { Write-Output $doc.PageCount; exit 0 }
-if ($Page -lt 1 -or $Page -gt $doc.PageCount) { throw "页号超出范围（共 $($doc.PageCount) 页）" }
+if ($Page -lt 1 -or $Page -gt $doc.PageCount) { throw ('ERR:PAGERANGE ' + $doc.PageCount) }
 
 $page = $doc.GetPage($Page - 1)
 $opt = New-Object Windows.Data.Pdf.PdfPageRenderOptions
@@ -584,15 +590,24 @@ func promptFlip(long bool) {
 	logStep("已提示翻纸，等待用户确认")
 }
 
+// Word/WPS 打印脚本。
+// 注意：脚本内容保持纯 ASCII，并且 scriptFile 会加 BOM —— PowerShell 5.1 对
+// 无 BOM 的 UTF-8 会按本地代码页解码，中文会把换行吃掉造成语法错误。
+// PrintOut 位置参数：Range, OutputFileName, PrintToFile, Collate, Copies, Pages, PageType
+//
+//	Range=0（wdPrintAllDocument）打全部；Range=4（wdPrintRangeOfPages）+ Pages="1,3" 只打指定页
+//
+// Options.PrintBackground 关掉，PrintOut 才会等到真正送进队列再返回，两遍打不会抢跑。
 const wordPS = `param([string]$Path,[string]$Pages='',[int]$Copies=1,[switch]$Count)
 $ErrorActionPreference = 'Stop'
 $app = $null
 foreach ($id in @('Word.Application','KWps.Application')) {
   try { $app = New-Object -ComObject $id; break } catch { }
 }
-if ($app -eq $null) { throw '没有装 Word 或 WPS' }
+if ($app -eq $null) { Write-Output 'ERR:NOOFFICE'; exit 3 }
 try { $app.Visible = $false } catch { }
 try { $app.DisplayAlerts = 0 } catch { }
+try { $app.Options.PrintBackground = $false } catch { }
 $doc = $app.Documents.Open($Path, $false, $true)
 if ($Count) {
   $n = $doc.ComputeStatistics(2)
@@ -601,13 +616,15 @@ if ($Count) {
   Write-Output $n
   exit 0
 }
-# Word 的 PrintOut 参数顺序：Range, OutputFileName, PrintToFile, Collate, Copies, Pages, PageType
-# 页码范围写在第一个参数 Range 里（"1,3"），这样才能只打指定页
-if ($Pages -ne '') {
-  $doc.PrintOut([ref]$Pages,[ref]'',[ref]$false,[ref]$false,[ref]$Copies,[ref]'',[ref]0)
-} else {
-  $doc.PrintOut([ref]0,[ref]'',[ref]$false,[ref]$false,[ref]$Copies,[ref]'',[ref]0)
-}
+$rng = 0
+if ($Pages -ne '') { $rng = 4 }
+$out = ''
+$ptf = $false
+$col = $true
+$cop = $Copies
+$pgs = $Pages
+$ptype = 0
+$doc.PrintOut([ref]$rng,[ref]$out,[ref]$ptf,[ref]$col,[ref]$cop,[ref]$pgs,[ref]$ptype)
 $doc.Close(0)
 try { $app.Quit() } catch { }
 Write-Output 'ok'
@@ -628,9 +645,26 @@ func execPS(ps1 string, timeout time.Duration, args ...string) (string, error) {
 		if text == "" {
 			text = err.Error()
 		}
+		if msg := mapPSError(text); msg != "" {
+			return "", fmt.Errorf("%s", msg)
+		}
 		return "", fmt.Errorf("%s", firstLine(text))
 	}
+	if msg := mapPSError(text); msg != "" {
+		return "", fmt.Errorf("%s", msg)
+	}
 	return text, nil
+}
+
+// mapPSError 把脚本里用 ASCII 打出来的错误码翻译成中文（脚本保持纯 ASCII，避免编码坑）
+func mapPSError(text string) string {
+	switch {
+	case strings.Contains(text, "ERR:NOOFFICE"):
+		return "这台电脑没装 Word 或 WPS，打不了 Word 文档（可先另存为 PDF 再打）"
+	case strings.Contains(text, "ERR:NOPRINTER"):
+		return "没找到默认打印机，请先在系统里设好默认打印机"
+	}
+	return ""
 }
 
 // pageList 生成 "1,3,5" 这样的页码范围字符串（Word 的 Pages 参数用）

@@ -583,14 +583,16 @@ func promptFlip(long bool) {
 const wordPS = `param([string]$Path,[string]$Pages='',[int]$Copies=1,[switch]$Count)
 $ErrorActionPreference = 'Stop'
 $app = $null
-foreach ($id in @('Word.Application','KWps.Application')) {
-  try { $app = New-Object -ComObject $id; break } catch { }
+$used = ''
+foreach ($id in @('KWps.Application','Word.Application')) {
+  try { $app = New-Object -ComObject $id; $used = $id; break } catch { }
 }
 if ($app -eq $null) { Write-Output 'ERR:NOOFFICE'; exit 3 }
 try { $app.Visible = $false } catch { }
 try { $app.DisplayAlerts = 0 } catch { }
 try { $app.Options.PrintBackground = $false } catch { }
-$doc = $app.Documents.Open($Path, $false, $true)
+$doc = $null
+try { $doc = $app.Documents.Open($Path, $false, $true) } catch { $doc = $app.Documents.Open($Path) }
 if ($Count) {
   $n = $doc.ComputeStatistics(2)
   $doc.Close(0)
@@ -609,7 +611,7 @@ $ptype = 0
 $doc.PrintOut([ref]$rng,[ref]$out,[ref]$ptf,[ref]$col,[ref]$cop,[ref]$pgs,[ref]$ptype)
 $doc.Close(0)
 try { $app.Quit() } catch { }
-Write-Output 'ok'
+Write-Output ('ok ' + $used)
 `
 
 // wordDuplexPS：把双面临时设成打印机默认（Set-PrintConfiguration），让 Word 打一个
@@ -630,16 +632,18 @@ try {
   exit 4
 }
 $err = ''
+$used = ''
 try {
   $app = $null
-  foreach ($id in @('Word.Application','KWps.Application')) {
-    try { $app = New-Object -ComObject $id; break } catch { }
+  foreach ($id in @('KWps.Application','Word.Application')) {
+    try { $app = New-Object -ComObject $id; $used = $id; break } catch { }
   }
   if ($app -eq $null) { throw 'ERR:NOOFFICE' }
   try { $app.Visible = $false } catch { }
   try { $app.DisplayAlerts = 0 } catch { }
   try { $app.Options.PrintBackground = $false } catch { }
-  $doc = $app.Documents.Open($Path, $false, $true)
+  $doc = $null
+  try { $doc = $app.Documents.Open($Path, $false, $true) } catch { $doc = $app.Documents.Open($Path) }
   if ($Copies -gt 1) {
     $rng = 0
     $out = ''
@@ -650,20 +654,18 @@ try {
     $ptype = 0
     $doc.PrintOut([ref]$rng,[ref]$out,[ref]$ptf,[ref]$col,[ref]$cop,[ref]$pgs,[ref]$ptype)
   } else {
-    # no arguments = most compatible with both Word and WPS; duplex comes from printer defaults
     $doc.PrintOut()
   }
+  Start-Sleep -Seconds 2
   $doc.Close(0)
   try { $app.Quit() } catch { }
 } catch {
   $err = $_.Exception.Message
 } finally {
-  if ($old) {
-    try { Set-PrintConfiguration -PrinterName $pr -DuplexingMode $old } catch { }
-  }
+  if ($old) { try { Set-PrintConfiguration -PrinterName $pr -DuplexingMode $old } catch { } }
 }
 if ($err -ne '') { Write-Output $err; exit 5 }
-Write-Output 'ok'
+Write-Output ('ok ' + $used)
 `
 
 func execPS(ps1 string, timeout time.Duration, args ...string) (string, error) {

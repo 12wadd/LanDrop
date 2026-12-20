@@ -1,5 +1,7 @@
 <view class="page">
 
+  <view class="msg err" wx:if="{{oldPc}}">电脑端版本较旧（{{ver || '未知'}}）：预览要 p5 及以上，请把新包里的 LanDrop.exe 换掉旧的再重开</view>
+
   <!-- 第一步：打印方式 -->
   <view class="card">
     <view class="card-title">打印方式</view>

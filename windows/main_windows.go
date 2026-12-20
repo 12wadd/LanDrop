@@ -14,7 +14,7 @@ import (
 )
 
 // buildTag 会画在窗口页脚，方便确认客户端版本
-var buildTag = "2026-12-20 p6"
+var buildTag = "2026-12-20 p7"
 
 func main() {
 	initLog()
@@ -46,6 +46,7 @@ func main() {
 		PrinterName: defaultPrinter,
 		PageCount:   pageCountWindows,
 		PDFReady:    func() bool { return findSumatra() != "" },
+		Version:     buildTag,
 		OnReceive: func(f core.File) {
 			if state != nil && state.hwnd != 0 {
 				pPostMessageW.Call(uintptr(state.hwnd), wmApp+1, 0, 0)

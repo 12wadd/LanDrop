@@ -17,6 +17,8 @@ Page({
     more: 0,
     paperText: '',
     pdfReady: true,
+    ver: '',
+    oldPc: false,
   },
 
   onShow() {
@@ -29,7 +31,16 @@ Page({
 
     lan
       .ping()
-      .then((d) => this.setData({ printer: d.printer || '', pdfReady: d.pdf !== false }))
+      .then((d) => {
+        const ver = d.ver || '';
+        this.setData({
+          printer: d.printer || '',
+          pdfReady: d.pdf !== false,
+          ver,
+          // 老版本电脑端没有 /api/preview，ver 为空
+          oldPc: !/p([5-9]|\d{2,})/.test(ver),
+        });
+      })
       .catch(() => this.setData({ printer: '' }));
   },
 
@@ -84,9 +95,16 @@ Page({
       header: lan.authHeader(),
       timeout: 120000,
       success: (res) => {
-        const d = res.data || {};
+        const d = typeof res.data === 'object' && res.data ? res.data : {};
         if (res.statusCode !== 200 || !d.ok) {
-          this.setData({ busy: false, msg: '读预览失败：' + (d.error || 'HTTP ' + res.statusCode), msgType: 'err' });
+          const notAPI = typeof res.data === 'string' || !d.ok;
+          let msg = '读预览失败：' + (d.error || 'HTTP ' + res.statusCode);
+          if (notAPI && res.statusCode === 200) {
+            msg = '电脑端还是老版本（没有预览接口）：把新包里的 LanDrop.exe 换掉旧的、重开一次';
+          } else if (res.statusCode === 200) {
+            msg = '读预览失败：' + (d.error || '电脑端返回异常');
+          }
+          this.setData({ busy: false, msg, msgType: 'err' });
           return;
         }
         const plan = d.plan || [];

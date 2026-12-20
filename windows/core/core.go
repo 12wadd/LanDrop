@@ -184,6 +184,8 @@ type Options struct {
 	PageCount func(path string) (int, error)
 	// PDFReady PDF 打印条件是否具备（有没有找到 SumatraPDF），给手机端提前提示
 	PDFReady func() bool
+	// Version 版本号，回给手机端判断新旧
+	Version string
 }
 
 type App struct {
@@ -360,6 +362,7 @@ func (a *App) Handler() http.Handler {
 		if a.opts.PDFReady != nil {
 			out["pdf"] = a.opts.PDFReady()
 		}
+		out["ver"] = a.opts.Version
 		writeJSON(w, 200, out)
 	})
 	mux.HandleFunc("/qr.png", func(w http.ResponseWriter, r *http.Request) {

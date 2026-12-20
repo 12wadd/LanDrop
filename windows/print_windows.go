@@ -94,7 +94,7 @@ func runPowerShell(script string, timeout time.Duration) (string, error) {
 		"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := cmd.CombinedOutput()
-	text := strings.TrimSpace(string(out))
+	text := strings.TrimSpace(decodeConsole(out))
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("调用 PowerShell 超时")
 	}
@@ -198,7 +198,7 @@ func printImage(path string, duplex, copies int) (string, error) {
 		"-Duplex", fmt.Sprint(duplex), "-Copies", fmt.Sprint(copies))
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := cmd.CombinedOutput()
-	text := strings.TrimSpace(string(out))
+	text := strings.TrimSpace(decodeConsole(out))
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("打印超时，请检查打印机是否卡纸或缺纸")
 	}
@@ -303,7 +303,7 @@ func renderWithMutool(exe, path string, page int) ([]byte, error) {
 		return nil, fmt.Errorf("渲染第 %d 页超时", page)
 	}
 	if err != nil {
-		msg := firstLine(strings.TrimSpace(string(o)))
+		msg := firstLine(strings.TrimSpace(decodeConsole(o)))
 		if msg == "" {
 			msg = err.Error()
 		}
@@ -338,14 +338,14 @@ func pdfPageCount(path string) (int, error) {
 		return 0, fmt.Errorf("数页数超时")
 	}
 	if err != nil {
-		msg := firstLine(strings.TrimSpace(string(o)))
+		msg := firstLine(strings.TrimSpace(decodeConsole(o)))
 		if msg == "" {
 			msg = err.Error()
 		}
 		return 0, fmt.Errorf("%s", msg)
 	}
 	n := 0
-	fmt.Sscanf(strings.TrimSpace(string(o)), "%d", &n)
+	fmt.Sscanf(strings.TrimSpace(decodeConsole(o)), "%d", &n)
 	if n <= 0 {
 		return 0, fmt.Errorf("数不出页数")
 	}
@@ -375,7 +375,7 @@ func renderWithWinRT(path string, page int) ([]byte, error) {
 		return nil, fmt.Errorf("渲染第 %d 页超时", page)
 	}
 	if err != nil {
-		msg := firstLine(strings.TrimSpace(string(o)))
+		msg := firstLine(strings.TrimSpace(decodeConsole(o)))
 		if msg == "" {
 			msg = err.Error()
 		}
@@ -447,7 +447,7 @@ func sumatraPrint(exe, path, setting string, copies int) error {
 		return fmt.Errorf("打印超时，请检查打印机状态")
 	}
 	if err != nil {
-		msg := firstLine(strings.TrimSpace(string(out)))
+		msg := firstLine(strings.TrimSpace(decodeConsole(out)))
 		if msg == "" {
 			msg = err.Error()
 		}
@@ -604,7 +604,7 @@ $out = ''
 $ptf = $false
 $col = $true
 $cop = $Copies
-$pgs = $Pages
+$pgs = $Pages.Replace('|', ',')
 $ptype = 0
 $doc.PrintOut([ref]$rng,[ref]$out,[ref]$ptf,[ref]$col,[ref]$cop,[ref]$pgs,[ref]$ptype)
 $doc.Close(0)
@@ -640,14 +640,19 @@ try {
   try { $app.DisplayAlerts = 0 } catch { }
   try { $app.Options.PrintBackground = $false } catch { }
   $doc = $app.Documents.Open($Path, $false, $true)
-  $rng = 0
-  $out = ''
-  $ptf = $false
-  $col = $true
-  $cop = $Copies
-  $pgs = ''
-  $ptype = 0
-  $doc.PrintOut([ref]$rng,[ref]$out,[ref]$ptf,[ref]$col,[ref]$cop,[ref]$pgs,[ref]$ptype)
+  if ($Copies -gt 1) {
+    $rng = 0
+    $out = ''
+    $ptf = $false
+    $col = $true
+    $cop = $Copies
+    $pgs = ''
+    $ptype = 0
+    $doc.PrintOut([ref]$rng,[ref]$out,[ref]$ptf,[ref]$col,[ref]$cop,[ref]$pgs,[ref]$ptype)
+  } else {
+    # no arguments = most compatible with both Word and WPS; duplex comes from printer defaults
+    $doc.PrintOut()
+  }
   $doc.Close(0)
   try { $app.Quit() } catch { }
 } catch {
@@ -668,7 +673,7 @@ func execPS(ps1 string, timeout time.Duration, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "powershell.exe", all...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := cmd.CombinedOutput()
-	text := strings.TrimSpace(string(out))
+	text := strings.TrimSpace(decodeConsole(out))
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("调用 Word 超时（文档可能太大或 Word 弹了对话框）")
 	}
@@ -725,11 +730,15 @@ func printWord(path string, duplex, copies int) (string, error) {
 	// 让 Word 打一个普通任务，由打印机驱动自己完成正面/翻纸提示/背面。
 	// 这就是 WPS 里选双面时驱动会弹翻纸提示的原因，也是 PrintHub 那种效果。
 	if duplex != duplexSimplex {
-		if msg, err, delegated := wordByDriverDuplex(path, duplex, copies); delegated {
-			if err != nil {
+		msg, err, delegated := wordByDriverDuplex(path, duplex, copies)
+		if delegated && err == nil {
+			return printer + " · " + msg, nil
+		}
+		if err != nil {
+			logStep("交给驱动双面失败：%v", err)
+			if !isManual(duplex) {
 				return "", err
 			}
-			return printer + " · " + msg, nil
 		}
 		logStep("改不了打印机默认双面设置，退回自己分两遍")
 	}
@@ -763,7 +772,7 @@ func printWord(path string, duplex, copies int) (string, error) {
 	odd := pageList(n, true)
 	even := pageList(n, false)
 	if odd != "" {
-		if _, err := execPS(ps1, 300*time.Second, "-Path", path, "-Pages", odd, "-Copies", fmt.Sprint(copies)); err != nil {
+		if _, err := execPS(ps1, 300*time.Second, "-Path", path, "-Pages", strings.ReplaceAll(odd, ",", "|"), "-Copies", fmt.Sprint(copies)); err != nil {
 			return "", err
 		}
 		time.Sleep(2500 * time.Millisecond)
@@ -772,7 +781,7 @@ func printWord(path string, duplex, copies int) (string, error) {
 		return printer + " · 只有一页，按单面打的", nil
 	}
 	promptFlip(flipLong(duplex))
-	if _, err := execPS(ps1, 300*time.Second, "-Path", path, "-Pages", even, "-Copies", fmt.Sprint(copies)); err != nil {
+	if _, err := execPS(ps1, 300*time.Second, "-Path", path, "-Pages", strings.ReplaceAll(even, ",", "|"), "-Copies", fmt.Sprint(copies)); err != nil {
 		return "", err
 	}
 	return printer + " · " + duplexText(duplex) + fmt.Sprintf("（%d 页 · 先打 %s，翻纸后打 %s）", n, odd, even), nil

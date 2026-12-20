@@ -14,7 +14,7 @@ import (
 )
 
 // buildTag 会画在窗口页脚，方便确认客户端版本
-var buildTag = "2026-12-20 p13"
+var buildTag = "2026-12-20 p14"
 
 func main() {
 	initLog()

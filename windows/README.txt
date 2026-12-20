@@ -37,3 +37,8 @@ build 2026-12-20 p3（新增：Word 打印与 Word 手动双面）
 
 【安全】
 只在局域网内监听，上传必须带口令；全程不经任何服务器。
+
+SumatraPDF（打 PDF 用）：
+  · 已随包附带 SumatraPDF.exe（3.5.2 64 位，开源免安装，GPLv3）
+  · 保持在 LanDrop.exe 同一目录即可，不要删；删了 PDF 就打不出来
+  · 换成新版本也行：把新的 SumatraPDF.exe 覆盖这个文件

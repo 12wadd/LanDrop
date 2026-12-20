@@ -31,7 +31,7 @@
 | 文件类型 | 打印方式 | 双面 | 依赖 |
 | --- | --- | --- | --- |
 | 图片 jpg/png/bmp/gif/tif | 系统自带 GDI+ 排版打印 | 只有一面（按单面打） | 无 |
-| PDF | SumatraPDF 命令行 | ✅ 双面（手动） | 需 SumatraPDF（6MB 绿色单文件，放 `LanDrop.exe` 同目录） |
+| PDF | SumatraPDF 命令行 | ✅ 双面（手动） | 发布包里已附带 `SumatraPDF.exe`（3.5.2 64 位，开源 GPLv3），和 `LanDrop.exe` 同目录即可 |
 | doc / docx / rtf | Word（或 WPS）COM 接口 | ✅ 双面（手动） | 需装 Word 或 WPS |
 | xlsx / pptx / txt / 其它 | 系统「打印」谓词，由默认程序打开打印 | ⚠️ 跟随系统默认设置 | 需装对应程序 |
 

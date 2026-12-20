@@ -125,3 +125,56 @@
   color: #b91c1c;
   background: #fef2f2;
 }
+
+.pv-pages {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin-top: 20rpx;
+}
+
+.pv-page {
+  width: 31%;
+  margin-bottom: 20rpx;
+  text-align: center;
+}
+
+.pv-page-img {
+  width: 100%;
+  height: 300rpx;
+  border-radius: 10rpx;
+  background: #f6f7f9;
+  box-shadow: 0 1rpx 6rpx rgba(17, 24, 39, 0.08);
+}
+
+.pv-page-no {
+  display: block;
+  margin-top: 6rpx;
+  font-size: 20rpx;
+  color: #9ca3af;
+}
+
+.big-mask {
+  position: fixed;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 99;
+  background: rgba(17, 24, 39, 0.92);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.big-img {
+  width: 92%;
+  height: 82%;
+}
+
+.big-tip {
+  margin-top: 20rpx;
+  font-size: 22rpx;
+  color: #d1d5db;
+}

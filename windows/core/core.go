@@ -184,6 +184,10 @@ type Options struct {
 	PageCount func(path string) (int, error)
 	// PDFReady PDF 打印条件是否具备（有没有找到 SumatraPDF），给手机端提前提示
 	PDFReady func() bool
+	// PageImage 把文档第 page 页渲染成 PNG（缩略图预览用，目前只支持 PDF）
+	PageImage func(path string, page int) ([]byte, error)
+	// PageImageReady 缩略图渲染条件是否具备（有没有找到 mutool）
+	PageImageReady func() bool
 	// Version 版本号，回给手机端判断新旧
 	Version string
 }
@@ -362,6 +366,8 @@ func (a *App) Handler() http.Handler {
 		if a.opts.PDFReady != nil {
 			out["pdf"] = a.opts.PDFReady()
 		}
+		// thumb：能不能把 PDF 页面渲染成缩略图（需要 mutool）
+		out["thumb"] = a.opts.PageImage != nil && a.opts.PageImageReady != nil && a.opts.PageImageReady()
 		out["ver"] = a.opts.Version
 		writeJSON(w, 200, out)
 	})
@@ -383,6 +389,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("/api/print", a.handlePrint)
 	mux.HandleFunc("/api/preview", a.handlePreview)
 	mux.HandleFunc("/api/raw", a.handleRaw)
+	mux.HandleFunc("/api/page", a.handlePage)
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{
 			"ok": true, "dir": a.store.Dir(), "port": a.Port,
@@ -673,8 +680,48 @@ func (a *App) handlePreview(w http.ResponseWriter, r *http.Request) {
 		"pages": pages,
 		"known": known,
 		"plan":  BuildPlan(pages),
+		// render：这一份文件能不能出页面缩略图（PDF 需要 mutool）
+		"render": kind == "pdf" && a.opts.PageImage != nil && a.opts.PageImageReady != nil && a.opts.PageImageReady(),
 	}
 	writeJSON(w, 200, out)
+}
+
+// handlePage 把文档某一页渲染成 PNG 缩略图（目前只支持 PDF，走 mutool）
+func (a *App) handlePage(w http.ResponseWriter, r *http.Request) {
+	if !a.tokenOK(r) {
+		writeJSON(w, 401, map[string]any{"ok": false, "error": "口令错误，请重新扫码配对"})
+		return
+	}
+	full, ok := a.safeFile(r.URL.Query().Get("name"))
+	if !ok {
+		writeJSON(w, 404, map[string]any{"ok": false, "error": "电脑上找不到这个文件"})
+		return
+	}
+	kind := kindOf(full)
+	if kind == "image" { // 图片就是原图
+		http.ServeFile(w, r, full)
+		return
+	}
+	if kind != "pdf" {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "只有 PDF 和图片能出缩略图"})
+		return
+	}
+	if a.opts.PageImage == nil {
+		writeJSON(w, 501, map[string]any{"ok": false, "error": "这个电脑端不支持缩略图"})
+		return
+	}
+	page := atoiDefault(r.URL.Query().Get("p"), 1)
+	if page < 1 {
+		page = 1
+	}
+	png, err := a.opts.PageImage(full, page)
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "max-age=600")
+	_, _ = w.Write(png)
 }
 
 // handleRaw 把文件本身吐出去（图片预览用）

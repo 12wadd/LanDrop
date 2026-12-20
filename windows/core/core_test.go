@@ -3,6 +3,8 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -206,4 +208,55 @@ func readFile(t *testing.T, p string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// 页面缩略图接口：鉴权、越界、非 PDF、正常出图
+var errPage = fmt.Errorf("坏页")
+
+func TestPageImage(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "a.pdf"), []byte("%PDF-1.4"), 0o644)
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hi"), 0o644)
+	app := New(Options{
+		Dir: dir, Token: "tk",
+		PageImage: func(p string, page int) ([]byte, error) {
+			if page != 2 {
+				return nil, errPage
+			}
+			return []byte("PNGDATA"), nil
+		},
+		PageImageReady: func() bool { return true },
+	})
+	srv := httptest.NewServer(app.Handler())
+	defer srv.Close()
+
+	get := func(u string) (*http.Response, []byte) {
+		res, err := http.Get(srv.URL + u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		return res, b
+	}
+
+	if res, _ := get("/api/page?name=a.pdf&p=1"); res.StatusCode != 401 {
+		t.Fatalf("没口令应 401，得到 %d", res.StatusCode)
+	}
+	if res, _ := get("/api/page?name=../etc/passwd&p=1&t=tk"); res.StatusCode != 404 {
+		t.Fatalf("越界应 404，得到 %d", res.StatusCode)
+	}
+	if res, _ := get("/api/page?name=a.txt&p=1&t=tk"); res.StatusCode != 400 {
+		t.Fatalf("非 PDF 应 400，得到 %d", res.StatusCode)
+	}
+	if res, _ := get("/api/page?name=a.pdf&p=1&t=tk"); res.StatusCode != 500 {
+		t.Fatalf("渲染失败应 500，得到 %d", res.StatusCode)
+	}
+	res, body := get("/api/page?name=a.pdf&p=2&t=tk")
+	if res.StatusCode != 200 || string(body) != "PNGDATA" {
+		t.Fatalf("正常应 200 + PNG，得到 %d %q", res.StatusCode, body)
+	}
+	if ct := res.Header.Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("Content-Type 应为 image/png，得到 %q", ct)
+	}
 }

@@ -42,6 +42,15 @@
 
     <image class="pv-thumb" wx:if="{{thumb}}" src="{{thumb}}" mode="widthFix"></image>
 
+    <view class="pv-pages" wx:if="{{pages.length}}">
+      <view class="pv-page" wx:for="{{pages}}" wx:key="*this" data-src="{{item}}" bindtap="showPage">
+        <image class="pv-page-img" src="{{item}}" mode="aspectFit"></image>
+        <text class="pv-page-no">第 {{index + 1}} 页</text>
+      </view>
+    </view>
+    <view class="tip" wx:if="{{pv.kind == 'pdf' && !pv.render && thumbReady}}">缩略图没出来（这一份 PDF 渲染失败），照下面的用纸计划打就行</view>
+    <view class="tip" wx:if="{{pv.kind == 'pdf' && !thumbReady}}">电脑上没找到 mutool.exe，看不到页面缩略图；把 mutool.exe 放到 LanDrop.exe 同一目录即可</view>
+
     <view class="sheet-list" wx:if="{{sheets.length}}">
       <view class="sheet-row sheet-head">
         <text class="sheet-c1">纸</text>
@@ -57,6 +66,11 @@
     </view>
 
     <button class="btn btn-primary" bindtap="doPrint" disabled="{{busy}}">开始打印</button>
+  </view>
+
+  <view class="big-mask" wx:if="{{big}}" bindtap="closeBig">
+    <image class="big-img" src="{{big}}" mode="aspectFit"></image>
+    <text class="big-tip">点任意处关闭</text>
   </view>
 
   <view class="msg {{msgType}}" wx:if="{{msg}}">{{msg}}</view>

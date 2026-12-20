@@ -16,6 +16,9 @@ Page({
     sheets: [],
     more: 0,
     paperText: '',
+    pages: [],
+    big: '',
+    thumbReady: false,
     pdfReady: true,
     ver: '',
     oldPc: false,
@@ -36,6 +39,7 @@ Page({
         this.setData({
           printer: d.printer || '',
           pdfReady: d.pdf !== false,
+          thumbReady: d.thumb === true,
           ver,
           // 老版本电脑端没有 /api/preview，ver 为空
           oldPc: !/p([5-9]|\d{2,})/.test(ver),
@@ -107,6 +111,17 @@ Page({
           this.setData({ busy: false, msg, msgType: 'err' });
           return;
         }
+        // PDF 页面缩略图：电脑端用 mutool 渲染，取前 6 页
+        const thumbs = [];
+        if (d.kind === 'pdf' && d.render) {
+          const total = d.known && d.pages > 0 ? d.pages : 3;
+          const n = Math.min(total, 6);
+          const t = encodeURIComponent(lan.token());
+          const nm = encodeURIComponent(d.name);
+          for (let i = 1; i <= n; i++) {
+            thumbs.push(lan.base() + '/api/page?name=' + nm + '&p=' + i + '&t=' + t);
+          }
+        }
         const plan = d.plan || [];
         const head = plan.slice(0, 8);
         const sheets = head.map((s) => ({
@@ -124,6 +139,8 @@ Page({
             d.kind === 'image'
               ? lan.base() + '/api/raw?name=' + encodeURIComponent(d.name) + '&t=' + encodeURIComponent(lan.token())
               : '',
+          pages: thumbs,
+          big: '',
           paperText: d.known ? this.paperText(this.data.mode, d.pages) : '',
           msg: d.kind === 'pdf' && !this.data.pdfReady
             ? '电脑上没找到 SumatraPDF，这个 PDF 打不出来：把 SumatraPDF.exe 放到 LanDrop.exe 同一目录再试'
@@ -133,6 +150,15 @@ Page({
       },
       fail: () => this.setData({ busy: false, msg: '读预览失败：电脑没响应', msgType: 'err' }),
     });
+  },
+
+  showPage(e) {
+    const src = e.currentTarget.dataset.src;
+    if (src) this.setData({ big: src });
+  },
+
+  closeBig() {
+    this.setData({ big: '' });
   },
 
   /* ---------- 打印 ---------- */
@@ -178,6 +204,8 @@ Page({
       file: null,
       sheets: [],
       more: 0,
+      pages: [],
+      big: '',
       paperText: '',
       msg: '',
       msgType: '',

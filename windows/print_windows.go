@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,12 +25,12 @@ import (
 )
 
 const (
-	duplexSimplex    = 1 // 单面
-	duplexVertical   = 2 // 双面 · 长边翻转（像书本，需要打印机有自动双面器）
-	duplexHorizontal = 3 // 双面 · 短边翻转（像便签本，同上）
-	duplexManual     = 4 // 手动双面（默认按翻长边提示）：先打奇数页，提示翻纸，再打偶数页
-	duplexManualLong = 5 // 手动双面 · 翻长边（像翻书，左右翻）
-	duplexManualShort= 6 // 手动双面 · 翻短边（像翻日历，上下翻）
+	duplexSimplex     = 1 // 单面
+	duplexVertical    = 2 // 双面 · 长边翻转（像书本，需要打印机有自动双面器）
+	duplexHorizontal  = 3 // 双面 · 短边翻转（像便签本，同上）
+	duplexManual      = 4 // 手动双面（默认按翻长边提示）：先打奇数页，提示翻纸，再打偶数页
+	duplexManualLong  = 5 // 手动双面 · 翻长边（像翻书，左右翻）
+	duplexManualShort = 6 // 手动双面 · 翻短边（像翻日历，上下翻）
 )
 
 var (
@@ -230,6 +231,156 @@ func findSumatra() string {
 	}
 	return ""
 }
+
+// findMutool 找 mutool：先找同目录（绿色版），再找常见的 MuPDF 安装位置
+func findMutool() string {
+	candidates := []string{
+		filepath.Join(exeDir(), "mutool.exe"),
+		filepath.Join(exeDir(), "tools", "mutool.exe"),
+	}
+	for _, env := range []string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "ProgramW6432"} {
+		base := os.Getenv(env)
+		if base == "" {
+			continue
+		}
+		candidates = append(candidates,
+			filepath.Join(base, "MuPDF", "mutool.exe"),
+			filepath.Join(base, "mupdf", "mutool.exe"))
+	}
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c
+		}
+	}
+	return ""
+}
+
+func mutoolReady() bool { return findMutool() != "" }
+
+// renderPagePNG 把 PDF 第 page 页渲染成宽 640 像素的 PNG（手机端缩略图用）。
+// 两条路：同目录若有 mutool.exe 就用它；没有则用 Windows 自带的 Windows.Data.Pdf（pdfium，跟 Edge 同一个引擎），
+// 后者不占安装包体积，Win10/11 都有。
+func renderPagePNG(path string, page int) ([]byte, error) {
+	if page < 1 {
+		page = 1
+	}
+	if exe := findMutool(); exe != "" {
+		return renderWithMutool(exe, path, page)
+	}
+	return renderWithWinRT(path, page)
+}
+
+func pageRenderReady() bool { return true }
+
+// renderWithMutool 走 mutool 命令行
+func renderWithMutool(exe, path string, page int) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "landrop-pv")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	out := filepath.Join(dir, "p.png")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "draw", "-q", "-F", "png", "-w", "640", "-o", out, path, strconv.Itoa(page))
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	o, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("渲染第 %d 页超时", page)
+	}
+	if err != nil {
+		msg := firstLine(strings.TrimSpace(string(o)))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("渲染第 %d 页失败：%s", page, msg)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil || len(b) == 0 {
+		return nil, fmt.Errorf("渲染第 %d 页失败：没有输出", page)
+	}
+	return b, nil
+}
+
+// renderWithWinRT 走系统自带的 Windows.Data.Pdf（免装任何东西）
+func renderWithWinRT(path string, page int) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "landrop-pv")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	script := filepath.Join(dir, "render.ps1")
+	if err := os.WriteFile(script, []byte(renderScript), 0o644); err != nil {
+		return nil, err
+	}
+	out := filepath.Join(dir, "p.png")
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell.exe",
+		"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+		"-In", path, "-Page", strconv.Itoa(page), "-Width", "640", "-Out", out)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	o, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("渲染第 %d 页超时", page)
+	}
+	if err != nil {
+		msg := firstLine(strings.TrimSpace(string(o)))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("渲染第 %d 页失败：%s", page, msg)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil || len(b) == 0 {
+		return nil, fmt.Errorf("渲染第 %d 页失败：没有输出", page)
+	}
+	return b, nil
+}
+
+// renderScript 用 Windows 自带的 PDF 引擎把某一页画成 PNG
+const renderScript = `param([string]$In, [int]$Page = 1, [int]$Width = 640, [string]$Out)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
+
+$opAsTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+        $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation` + "`" + `1' })[0]
+$actAsTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+        $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' })[0]
+
+function Await($op, $type) {
+    $task = $opAsTask.MakeGenericMethod($type).Invoke($null, @($op))
+    $task.Wait(-1) | Out-Null
+    $task.Result
+}
+function AwaitAct($act) {
+    $task = $actAsTask.Invoke($null, @($act))
+    $task.Wait(-1) | Out-Null
+}
+
+[Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Pdf.PdfDocument, Windows.Data.Pdf, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Pdf.PdfPageRenderOptions, Windows.Data.Pdf, ContentType = WindowsRuntime] | Out-Null
+[Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage, ContentType = WindowsRuntime] | Out-Null
+
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($In)) ([Windows.Storage.StorageFile])
+$doc = Await ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file)) ([Windows.Data.Pdf.PdfDocument])
+if ($Page -lt 1 -or $Page -gt $doc.PageCount) { throw "页号超出范围（共 $($doc.PageCount) 页）" }
+
+$page = $doc.GetPage($Page - 1)
+$opt = New-Object Windows.Data.Pdf.PdfPageRenderOptions
+$opt.DestinationWidth = [uint32]$Width
+$stream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+AwaitAct ($page.RenderToStreamAsync($stream, $opt))
+$stream.Seek(0)
+$src = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
+$dst = [System.IO.File]::Create($Out)
+$src.CopyTo($dst)
+$dst.Close()
+$src.Close()
+`
 
 // sumatraPrint 让 SumatraPDF 按指定页面设置打一遍
 func sumatraPrint(exe, path, setting string, copies int) error {

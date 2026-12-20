@@ -63,17 +63,20 @@ POST /upload?fn=合同.pdf&print=1&duplex=2
 
 1. 选打印方式（单面 / 双面长边 / 双面短边）。
 2. 选文件 → 先传到电脑（不打印）。
-3. 电脑读页数并回传预览：**总页数、要几张纸、每张纸正面/背面是第几页**（图片直接显示缩略图）。确认后再点「开始打印」。
+3. 电脑读页数并回传预览：**总页数、要几张纸、每张纸正面/背面是第几页**；图片直接显示缩略图，PDF 显示前 6 页缩略图（点一下放大）。确认后再点「开始打印」。
 
 页数由 Word/WPS 数（PDF 也能数，Word 会把 PDF 转成文档）。数不出来时预览会提示，仍可直接打印。
+
+PDF 缩略图不需要装任何东西：优先用同目录的 `mutool.exe`（MuPDF），没有就用 Windows 自带的 `Windows.Data.Pdf`（和 Edge 同一个 pdfium 引擎，由 PowerShell 调用）。
 
 对应接口：
 
 | 接口 | 作用 |
 | --- | --- |
 | `GET /api/preview?name=<文件名>` | 返回页数 `pages`、是否数得出 `known`、每张纸的 `plan` |
-| `GET /ping` | 含 `print`、`printer`、`pdf`（是否已具备 SumatraPDF） |
+| `GET /ping` | 含 `print`、`printer`、`pdf`（是否已具备 SumatraPDF）、`thumb`（能否出缩略图）、`ver`（版本号） |
 | `GET /api/raw?name=<文件名>` | 原样输出文件（图片预览用） |
+| `GET /api/page?name=<文件名>&p=2` | 把 PDF 第 2 页渲染成宽 640 的 PNG（缩略图用） |
 | `POST /api/print` | body `{"name":"x.pdf","duplex":5,"copies":1}`，打印电脑上已有的文件 |
 
 > 只允许访问保存目录里的文件，`../` 之类的路径会被拒绝。

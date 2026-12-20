@@ -177,9 +177,14 @@ func scriptFile(name, body string) (string, error) {
 }
 
 func printImage(path string, duplex, copies int) (string, error) {
+	// 双面（含手动双面）直接交给驱动：把 2/3 写进任务，驱动自己翻纸
 	manual := isManual(duplex)
 	if manual {
-		duplex = duplexSimplex
+		if flipLong(duplex) {
+			duplex = duplexVertical
+		} else {
+			duplex = duplexHorizontal
+		}
 	}
 	ps1, err := scriptFile("landrop-print-image.ps1", imagePS)
 	if err != nil {
@@ -211,7 +216,7 @@ func printImage(path string, duplex, copies int) (string, error) {
 		printer = "默认打印机"
 	}
 	if manual {
-		return printer + " · 图片只有一面，按单面打印", nil
+		return printer + " · 图片只有一面，已按单面提交", nil
 	}
 	return printer + " · " + duplexText(duplex), nil
 }
@@ -461,40 +466,17 @@ func printPDF(path string, duplex, copies int) (string, error) {
 		printer = "默认打印机"
 	}
 
-	// 手动双面：自己分两遍，第一遍只打奇数页，等你翻纸后再打偶数页
+	// 双面（含手动双面）只提交一个任务：SumatraPDF 把 duplex 写进打印设置，
+	// 打印机驱动看到双面请求后自己分正反面、自己弹翻纸提示。
 	if isManual(duplex) {
-		n, err := pdfPageCount(path)
-		if err != nil || n <= 0 {
-			// 数不出页数就交给驱动；驱动也不支持就明说，绝不悄悄改成单面
-			if driverCanDuplex(defaultPrinter()) {
-				setting := "duplexlong"
-				if !flipLong(duplex) {
-					setting = "duplexshort"
-				}
-				if err := sumatraPrint(exe, path, setting, copies); err != nil {
-					return "", err
-				}
-				return printer + " · " + duplexText(duplex) + "（数不出页数，翻纸提示由驱动弹出）", nil
-			}
-			return "", fmt.Errorf("这份 PDF 数不出页数，做不了手动双面；先用 SumatraPDF 的作者版打开确认一下文件是否完整")
+		setting := "duplexlong"
+		if !flipLong(duplex) {
+			setting = "duplexshort"
 		}
-		odd := pageList(n, true)
-		even := pageList(n, false)
-		if odd != "" {
-			if err := sumatraPrint(exe, path, odd, copies); err != nil {
-				return "", err
-			}
-		}
-		if even == "" {
-			return printer + " · 只有 1 页，按单面打的", nil
-		}
-		time.Sleep(2500 * time.Millisecond)
-		promptFlip(flipLong(duplex))
-		time.Sleep(2 * time.Second)
-		if err := sumatraPrint(exe, path, even, copies); err != nil {
+		if err := sumatraPrint(exe, path, setting, copies); err != nil {
 			return "", err
 		}
-		return printer + " · " + duplexText(duplex) + fmt.Sprintf("（%d 页 · 先打 %s，翻纸后打 %s）", n, odd, even), nil
+		return printer + " · " + duplexText(duplex) + "（已交给打印机驱动，翻纸提示由驱动弹出）", nil
 	}
 
 	setting := "simplex"
@@ -630,6 +612,55 @@ try { $app.Quit() } catch { }
 Write-Output 'ok'
 `
 
+// wordDuplexPS：把双面临时设成打印机默认（Set-PrintConfiguration），让 Word 打一个
+// 普通任务，翻纸提示由打印机驱动自己弹；打完立刻还原。改不了（没权限）就输出
+// ERR:SETDUPLEX，Go 那边退回「自己分两遍」。
+const wordDuplexPS = `param([string]$Path,[string]$Edge='long',[int]$Copies=1)
+$ErrorActionPreference = 'Stop'
+$pr = (Get-CimInstance Win32_Printer -Filter "Default=TRUE" | Select-Object -First 1).Name
+if (-not $pr) { Write-Output 'ERR:NOPRINTER'; exit 3 }
+$mode = 'TwoSidedLongEdge'
+if ($Edge -eq 'short') { $mode = 'TwoSidedShortEdge' }
+$old = $null
+try {
+  $old = (Get-PrintConfiguration -PrinterName $pr).DuplexingMode
+  Set-PrintConfiguration -PrinterName $pr -DuplexingMode $mode
+} catch {
+  Write-Output ('ERR:SETDUPLEX ' + $_.Exception.Message)
+  exit 4
+}
+$err = ''
+try {
+  $app = $null
+  foreach ($id in @('Word.Application','KWps.Application')) {
+    try { $app = New-Object -ComObject $id; break } catch { }
+  }
+  if ($app -eq $null) { throw 'ERR:NOOFFICE' }
+  try { $app.Visible = $false } catch { }
+  try { $app.DisplayAlerts = 0 } catch { }
+  try { $app.Options.PrintBackground = $false } catch { }
+  $doc = $app.Documents.Open($Path, $false, $true)
+  $rng = 0
+  $out = ''
+  $ptf = $false
+  $col = $true
+  $cop = $Copies
+  $pgs = ''
+  $ptype = 0
+  $doc.PrintOut([ref]$rng,[ref]$out,[ref]$ptf,[ref]$col,[ref]$cop,[ref]$pgs,[ref]$ptype)
+  $doc.Close(0)
+  try { $app.Quit() } catch { }
+} catch {
+  $err = $_.Exception.Message
+} finally {
+  if ($old) {
+    try { Set-PrintConfiguration -PrinterName $pr -DuplexingMode $old } catch { }
+  }
+}
+if ($err -ne '') { Write-Output $err; exit 5 }
+Write-Output 'ok'
+`
+
 func execPS(ps1 string, timeout time.Duration, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -663,6 +694,8 @@ func mapPSError(text string) string {
 		return "这台电脑没装 Word 或 WPS，打不了 Word 文档（可先另存为 PDF 再打）"
 	case strings.Contains(text, "ERR:NOPRINTER"):
 		return "没找到默认打印机，请先在系统里设好默认打印机"
+	case strings.Contains(text, "ERR:SETDUPLEX"):
+		return "改不了打印机默认设置（可能没有管理员权限）"
 	}
 	return ""
 }
@@ -687,21 +720,35 @@ func printWord(path string, duplex, copies int) (string, error) {
 	if printer == "" {
 		printer = "默认打印机"
 	}
+
+	// 双面（含手动双面）：不自己算奇偶页，而是把「双面」写进打印机默认设置，
+	// 让 Word 打一个普通任务，由打印机驱动自己完成正面/翻纸提示/背面。
+	// 这就是 WPS 里选双面时驱动会弹翻纸提示的原因，也是 PrintHub 那种效果。
+	if duplex != duplexSimplex {
+		if msg, err, delegated := wordByDriverDuplex(path, duplex, copies); delegated {
+			if err != nil {
+				return "", err
+			}
+			return printer + " · " + msg, nil
+		}
+		logStep("改不了打印机默认双面设置，退回自己分两遍")
+	}
+
 	ps1, err := scriptFile("landrop-print-word.ps1", wordPS)
 	if err != nil {
 		return printViaShell(path)
 	}
 
-	// 普通打印：单面 / 由驱动默认
+	// 单面（或上面没能交给驱动时）
 	if !isManual(duplex) {
 		if _, err := execPS(ps1, 180*time.Second, "-Path", path, "-Copies", fmt.Sprint(copies)); err != nil {
 			logStep("Word 打印失败，退回系统打印：%v", err)
 			return printViaShell(path)
 		}
-		return printer + " · Word 打好了（双面由 Word/驱动默认决定）", nil
+		return printer + " · 单面", nil
 	}
 
-	// 手动双面：先数页数（docx 直接读文件里存的页数，不启动 Office），再分两遍打
+	// 兜底的手动双面：先数页数（docx 直接读文件里存的页数，不启动 Office），再分两遍打
 	n, err := docxPages(path)
 	if err != nil || n <= 0 {
 		n, err = wordPageCount(path)
@@ -729,6 +776,30 @@ func printWord(path string, duplex, copies int) (string, error) {
 		return "", err
 	}
 	return printer + " · " + duplexText(duplex) + fmt.Sprintf("（%d 页 · 先打 %s，翻纸后打 %s）", n, odd, even), nil
+}
+
+// wordByDriverDuplex 把双面设置临时写进打印机默认设置，让 Word 打一个任务，
+// 驱动自己处理翻纸；打完立刻还原。delegated=false 表示改不了设置（多半没权限）。
+func wordByDriverDuplex(path string, duplex, copies int) (string, error, bool) {
+	edge := "long"
+	switch duplex {
+	case duplexHorizontal, duplexManualShort:
+		edge = "short"
+	}
+	ps1, err := scriptFile("landrop-print-word-duplex.ps1", wordDuplexPS)
+	if err != nil {
+		return "", nil, false
+	}
+	if _, err := execPS(ps1, 600*time.Second, "-Path", path, "-Edge", edge, "-Copies", fmt.Sprint(copies)); err != nil {
+		if strings.Contains(err.Error(), "改不了打印机默认设置") {
+			return "", nil, false
+		}
+		return "", err, true
+	}
+	if isManual(duplex) {
+		return duplexText(duplex) + "（已交给打印机驱动，翻纸提示由驱动弹出）", nil, true
+	}
+	return duplexText(duplex), nil, true
 }
 
 var reDocxPages = regexp.MustCompile(`<Pages>(\d+)</Pages>`)

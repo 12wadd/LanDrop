@@ -302,6 +302,42 @@ func renderWithMutool(exe, path string, page int) ([]byte, error) {
 	return b, nil
 }
 
+// pdfPageCount 用系统自带的 PDF 引擎数页数（不启动 Word，省内存也不卡）
+func pdfPageCount(path string) (int, error) {
+	dir, err := os.MkdirTemp("", "landrop-pc")
+	if err != nil {
+		return 0, err
+	}
+	defer os.RemoveAll(dir)
+	script := filepath.Join(dir, "count.ps1")
+	if err := os.WriteFile(script, []byte(renderScript), 0o644); err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell.exe",
+		"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+		"-In", path, "-Count")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	o, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return 0, fmt.Errorf("数页数超时")
+	}
+	if err != nil {
+		msg := firstLine(strings.TrimSpace(string(o)))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return 0, fmt.Errorf("%s", msg)
+	}
+	n := 0
+	fmt.Sscanf(strings.TrimSpace(string(o)), "%d", &n)
+	if n <= 0 {
+		return 0, fmt.Errorf("数不出页数")
+	}
+	return n, nil
+}
+
 // renderWithWinRT 走系统自带的 Windows.Data.Pdf（免装任何东西）
 func renderWithWinRT(path string, page int) ([]byte, error) {
 	dir, err := os.MkdirTemp("", "landrop-pv")
@@ -339,7 +375,7 @@ func renderWithWinRT(path string, page int) ([]byte, error) {
 }
 
 // renderScript 用 Windows 自带的 PDF 引擎把某一页画成 PNG
-const renderScript = `param([string]$In, [int]$Page = 1, [int]$Width = 640, [string]$Out)
+const renderScript = `param([string]$In, [int]$Page = 1, [int]$Width = 640, [string]$Out, [switch]$Count)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
 
@@ -367,6 +403,7 @@ function AwaitAct($act) {
 
 $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($In)) ([Windows.Storage.StorageFile])
 $doc = Await ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file)) ([Windows.Data.Pdf.PdfDocument])
+if ($Count) { Write-Output $doc.PageCount; exit 0 }
 if ($Page -lt 1 -or $Page -gt $doc.PageCount) { throw "页号超出范围（共 $($doc.PageCount) 页）" }
 
 $page = $doc.GetPage($Page - 1)
@@ -415,17 +452,40 @@ func printPDF(path string, duplex, copies int) (string, error) {
 		printer = "默认打印机"
 	}
 
-	// 手动双面：打印机没有自动双面器时走这条路
+	// 手动双面：自己分两遍，第一遍只打奇数页，等你翻纸后再打偶数页
 	if isManual(duplex) {
-		if err := sumatraPrint(exe, path, "odd", copies); err != nil {
-			return "", err
+		n, err := pdfPageCount(path)
+		if err != nil || n <= 0 {
+			// 数不出页数就交给驱动；驱动也不支持就明说，绝不悄悄改成单面
+			if driverCanDuplex(defaultPrinter()) {
+				setting := "duplexlong"
+				if !flipLong(duplex) {
+					setting = "duplexshort"
+				}
+				if err := sumatraPrint(exe, path, setting, copies); err != nil {
+					return "", err
+				}
+				return printer + " · " + duplexText(duplex) + "（数不出页数，翻纸提示由驱动弹出）", nil
+			}
+			return "", fmt.Errorf("这份 PDF 数不出页数，做不了手动双面；先用 SumatraPDF 的作者版打开确认一下文件是否完整")
 		}
-		waitQueueEmpty(printer, 300*time.Second)
+		odd := pageList(n, true)
+		even := pageList(n, false)
+		if odd != "" {
+			if err := sumatraPrint(exe, path, odd, copies); err != nil {
+				return "", err
+			}
+		}
+		if even == "" {
+			return printer + " · 只有 1 页，按单面打的", nil
+		}
+		time.Sleep(2500 * time.Millisecond)
 		promptFlip(flipLong(duplex))
-		if err := sumatraPrint(exe, path, "even", copies); err != nil {
+		time.Sleep(2 * time.Second)
+		if err := sumatraPrint(exe, path, even, copies); err != nil {
 			return "", err
 		}
-		return printer + " · " + duplexText(duplex) + "（奇偶页两遍）", nil
+		return printer + " · " + duplexText(duplex) + fmt.Sprintf("（%d 页 · 先打 %s，翻纸后打 %s）", n, odd, even), nil
 	}
 
 	setting := "simplex"
@@ -441,22 +501,50 @@ func printPDF(path string, duplex, copies int) (string, error) {
 	return printer + " · " + duplexText(duplex), nil
 }
 
-// waitQueueEmpty 等打印队列排空，再提示用户翻纸；查不到队列就返回
+// waitQueueEmpty 等打印队列真的排空：spooler 里没任务、而且连续几次都没任务才算。
+// 驱动有时候秒速把任务从队列里取走（打印机还在慢慢出纸），所以只看一次"0"会误判。
 func waitQueueEmpty(printer string, timeout time.Duration) bool {
 	name := strings.ReplaceAll(printer, "'", "''")
-	script := fmt.Sprintf(`(Get-PrintJob -PrinterName '%s' -ErrorAction SilentlyContinue | Measure-Object).Count`, name)
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		out, err := runPowerShell(script, 15*time.Second)
-		if err != nil {
+	script := fmt.Sprintf(`$a = @(Get-PrintJob -PrinterName '%s' -ErrorAction SilentlyContinue).Count
+$b = @(Get-CimInstance Win32_PrintJob -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*%s*' }).Count
+Write-Output ($a + $b)`, name, name)
+	start := time.Now()
+	empty := 0
+	for {
+		if time.Since(start) > timeout {
 			return false
 		}
-		if strings.TrimSpace(out) == "0" {
-			return true
+		out, err := runPowerShell(script, 20*time.Second)
+		if err == nil && strings.TrimSpace(out) == "0" {
+			empty++
+			if empty >= 3 && time.Since(start) >= 3*time.Second {
+				return true
+			}
+		} else {
+			empty = 0
 		}
 		time.Sleep(1500 * time.Millisecond)
 	}
-	return false
+}
+
+// driverCanDuplex 问打印机驱动支不支持双面（没有双面器的驱动通常把"手动双面"报成支持）。
+// 支持就把双面交给驱动处理——驱动打完全自己提醒你翻纸，跟 WPS 里的表现一样。
+func driverCanDuplex(printer string) bool {
+	name := strings.ReplaceAll(strings.TrimSpace(printer), "'", "''")
+	set := ""
+	if name != "" {
+		set = fmt.Sprintf("$ps.PrinterName = '%s'", name)
+	}
+	script := fmt.Sprintf(`Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
+$ps = New-Object System.Drawing.Printing.PrinterSettings
+%s
+if ($ps.IsValid -and $ps.CanDuplex) { 'yes' } else { 'no' }`, set)
+	out, err := runPowerShell(script, 25*time.Second)
+	if err != nil {
+		logStep("探测双面能力失败：%v", err)
+		return false
+	}
+	return strings.Contains(strings.ToLower(out), "yes")
 }
 
 // ---------- 其它格式：交给系统默认程序 ----------
@@ -484,14 +572,16 @@ func promptFlip(long bool) {
 		way = "像翻日历一样，把整叠纸【上下翻面】（沿短边翻转）"
 		hint = "如果第二面倒过来了，改用「手动双面 · 翻长边」再打一次。"
 	}
+	messageBeep()
 	messageBox(0,
 		"第一面已经打完（奇数页）。\n\n"+
 			way+"，再放回进纸盒，点「确定」继续打第二面。\n"+
 			hint,
-		"手动双面 · 请翻纸", mbOK|mbIconInfo)
+		"手动双面 · 请翻纸", mbOK|mbIconWarning|mbTopMost|mbSetForeground)
+	logStep("已提示翻纸，等待用户确认")
 }
 
-const wordPS = `param([string]$Path,[string]$Pages='',[int]$Copies=1,[switch]$Count)
+const wordPS = `param([string]$Path,[string]$Pages='',[int]$Copies=1,[switch]$Count,[switch]$ManualDuplex)
 $ErrorActionPreference = 'Stop'
 $app = $null
 foreach ($id in @('Word.Application','KWps.Application')) {
@@ -508,7 +598,9 @@ if ($Count) {
   Write-Output $n
   exit 0
 }
-if ($Pages -ne '') {
+if ($ManualDuplex) {
+  $doc.PrintOut([ref]$false,[ref]$false,[ref]0,[ref]$false,[ref]$Copies,[ref]'',[ref]0,[ref]'',[ref]$true)
+} elseif ($Pages -ne '') {
   $doc.PrintOut([ref]$false,[ref]$false,[ref]0,[ref]'',[ref]0,[ref]0,[ref]0,[ref]$Copies,[ref]$Pages)
 } else {
   $doc.PrintOut([ref]$false,[ref]$false,[ref]0,[ref]'',[ref]0,[ref]0,[ref]0,[ref]$Copies)
@@ -581,13 +673,20 @@ func printWord(path string, duplex, copies int) (string, error) {
 		}
 		return printer + " · 数不出页数，按单面打的", nil
 	}
+	// 先试 Word/WPS 自己的手动双面（它会弹自己的翻纸提示，和驱动一致）
+	if flipLong(duplex) {
+		if _, err := execPS(ps1, 600*time.Second, "-Path", path, "-Copies", fmt.Sprint(copies), "-ManualDuplex"); err == nil {
+			return printer + " · " + duplexText(duplex) + "（翻纸提示由 Word/WPS 弹出）", nil
+		}
+		logStep("Word 手动双面参数不支持，改成分两遍打")
+	}
 	odd := pageList(n, true)
 	even := pageList(n, false)
 	if odd != "" {
 		if _, err := execPS(ps1, 300*time.Second, "-Path", path, "-Pages", odd, "-Copies", fmt.Sprint(copies)); err != nil {
 			return "", err
 		}
-		waitQueueEmpty(printer, 300*time.Second)
+		time.Sleep(2500 * time.Millisecond)
 	}
 	if even == "" {
 		return printer + " · 只有一页，按单面打的", nil
@@ -622,7 +721,12 @@ func pageCountWindows(path string) (int, error) {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff":
 		return 1, nil
-	case ".pdf", ".doc", ".docx", ".rtf":
+	case ".pdf":
+		if n, err := pdfPageCount(path); err == nil {
+			return n, nil
+		}
+		return wordPageCount(path)
+	case ".doc", ".docx", ".rtf":
 		return wordPageCount(path)
 	}
 	return 0, fmt.Errorf("这个格式数不出页数")

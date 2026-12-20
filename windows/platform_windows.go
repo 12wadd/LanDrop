@@ -27,6 +27,7 @@ var (
 	pSetClipboardData = user32.NewProc("SetClipboardData")
 	pCloseClipboard   = user32.NewProc("CloseClipboard")
 	pGetDpiForWindow  = user32.NewProc("GetDpiForWindow")
+	pMessageBeep      = user32.NewProc("MessageBeep")
 
 	pGlobalAlloc  = kernel32.NewProc("GlobalAlloc")
 	pGlobalLock   = kernel32.NewProc("GlobalLock")
@@ -41,10 +42,18 @@ var (
 )
 
 const (
-	mbOK        = 0x00000000
-	mbIconError = 0x00000010
-	mbIconInfo  = 0x00000040
+	mbOK            = 0x00000000
+	mbIconError     = 0x00000010
+	mbIconInfo      = 0x00000040
+	mbIconWarning   = 0x00000030
+	mbTopMost       = 0x00040000
+	mbSetForeground = 0x00010000
 )
+
+// messageBeep 让系统响一声（提示翻纸时用，人在别处也能听见）
+func messageBeep() {
+	pMessageBeep.Call(0x00000040) // MB_ICONASTERISK
+}
 
 func utf16Ptr(s string) *uint16 {
 	p, err := syscall.UTF16PtrFromString(s)

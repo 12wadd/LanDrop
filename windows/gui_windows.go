@@ -363,7 +363,7 @@ func (g *gui) setText(h syscall.Handle, s string) {
 // refresh 刷新文字和二维码
 func (g *gui) refresh(force bool) {
 	files := g.app.Files()
-	addr := fmt.Sprintf("%s:%d", core.LocalIPv4(), g.app.Port)
+	addr := fmt.Sprintf("%s:%d", core.CachedIPv4(), g.app.Port)
 
 	sig := fmt.Sprintf("%s|%s|%d|%s", g.app.Pair(), g.app.Dir(), len(files), g.app.Note())
 	if force || sig != g.lastSig {
@@ -470,7 +470,7 @@ func wndProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr {
 		if g != nil {
 			switch uint32(wParam & 0xFFFF) {
 			case btnCopyID:
-				text := fmt.Sprintf("地址：%s:%d\n口令：%s", core.LocalIPv4(), g.app.Port, g.app.Token)
+				text := fmt.Sprintf("地址：%s:%d\n口令：%s", core.CachedIPv4(), g.app.Port, g.app.Token)
 				if err := setClipboardText(hwnd, text); err != nil {
 					messageBox(hwnd, err.Error(), "复制失败", mbOK|mbIconError)
 				} else {
@@ -502,7 +502,7 @@ func wndProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr {
 		if g != nil {
 			g.ticks++
 			if g.ticks%5 == 0 {
-				g.app.SetPairIP(core.LocalIPv4())
+				g.app.SetPairIP(core.CachedIPv4())
 			}
 			if g.toast != "" && time.Since(g.toastAt) > 3200*time.Millisecond {
 				g.toast = ""

@@ -256,7 +256,8 @@ func (a *App) SetPairIP(ip string) {
 
 // LocalIPv4 找本机私有地址，优先 192.168/10./172.16-31
 func routeIPv4() string {
-	conn, err := net.Dial("udp", "223.5.5.5:53")
+	d := net.Dialer{Timeout: 800 * time.Millisecond}
+	conn, err := d.Dial("udp", "223.5.5.5:53")
 	if err != nil {
 		return ""
 	}
@@ -274,7 +275,36 @@ func routeIPv4() string {
 
 // LocalIPv4 返回本机在局域网里的地址：先用默认路由探测，
 // 避免 VMware / Hyper-V / WSL 虚拟网卡的地址被误当成局域网地址。
+var (
+	ipMu     sync.Mutex
+	ipCached string
+)
+
+// CachedIPv4 只读上一次探测到的地址，绝不阻塞界面线程
+func CachedIPv4() string {
+	ipMu.Lock()
+	defer ipMu.Unlock()
+	if ipCached == "" {
+		return "127.0.0.1"
+	}
+	return ipCached
+}
+
+func setCachedIP(ip string) {
+	ipMu.Lock()
+	if ip != "" {
+		ipCached = ip
+	}
+	ipMu.Unlock()
+}
+
 func LocalIPv4() string {
+	ip := localIPv4()
+	setCachedIP(ip)
+	return ip
+}
+
+func localIPv4() string {
 	if ip := routeIPv4(); ip != "" {
 		return ip
 	}

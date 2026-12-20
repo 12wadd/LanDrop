@@ -63,7 +63,7 @@
   <!-- ========== 打印 ========== -->
   <view class="card">
     <view class="card-title">打印</view>
-    <view class="tip">选好后再发送，电脑那边收到就自动打。打印机没有自动双面器就选「手动双面」，打一面后按电脑提示翻纸。</view>
+    <view class="tip">选好后再发送，电脑那边收到就自动打。打印机没有自动双面器就选「手动 · 翻长边」；打一面后按电脑提示翻纸，第二面倒了就换「翻短边」。</view>
     <view class="opts">
       <view class="opt {{printMode == 0 ? 'on' : ''}}" data-mode="0" bindtap="pickPrint">不打印</view>
       <view class="opt {{printMode == 1 ? 'on' : ''}}" data-mode="1" bindtap="pickPrint">单面</view>

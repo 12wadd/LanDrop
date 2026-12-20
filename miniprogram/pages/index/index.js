@@ -43,9 +43,12 @@ Page({
     showManual: false,
     manualBase: '',
     manualToken: '',
+    printMode: 0, // 0 不打印，1 单面，2 双面长边，3 双面短边
+    printer: '',
   },
 
   onLoad() {
+    this.setData({ printMode: Number(wx.getStorageSync('printMode') || 0) });
     const base = wx.getStorageSync('baseUrl') || '';
     const token = wx.getStorageSync('token') || '';
     if (base) {
@@ -135,6 +138,7 @@ Page({
           this.setData({
             status: '已连接 · 文件保存到 ' + (d.dir || '电脑端目录'),
             statusType: 'ok',
+            printer: d.printer || '',
           });
         } else {
           this.setData({ status: '电脑端没有响应（HTTP ' + res.statusCode + '）', statusType: 'err' });
@@ -173,6 +177,14 @@ Page({
       port: b.slice(b.lastIndexOf(':') + 1),
       token: String(this.data.manualToken || '').trim(),
     });
+  },
+
+  /* ---------- 打印 ---------- */
+
+  pickPrint(e) {
+    const mode = Number(e.currentTarget.dataset.mode) || 0;
+    wx.setStorageSync('printMode', mode);
+    this.setData({ printMode: mode });
   },
 
   /* ---------- 上传 ---------- */
@@ -255,8 +267,12 @@ Page({
   uploadOne(item) {
     return new Promise((resolve) => {
       this.patch(item.id, { state: '上传中' });
+      let query = item.name ? '?fn=' + encodeURIComponent(item.name) : '?fn=';
+      if (this.data.printMode > 0) {
+        query += '&print=1&duplex=' + this.data.printMode;
+      }
       const task = wx.uploadFile({
-        url: this.data.base + '/upload' + (item.name ? '?fn=' + encodeURIComponent(item.name) : ''),
+        url: this.data.base + '/upload' + query,
         filePath: item.path,
         name: 'file',
         timeout: 600000,
@@ -273,11 +289,12 @@ Page({
           }
           const saved = (payload.files && payload.files[0]) || null;
           if (res.statusCode === 200 && payload.ok) {
-            this.patch(item.id, {
-              pct: 100,
-              ok: true,
-              state: saved ? '已保存 ' + saved.name + ' · ' + humanSize(saved.size) : '已保存',
-            });
+            const pr = payload.print;
+            let state = saved ? '已保存 ' + saved.name + ' · ' + humanSize(saved.size) : '已保存';
+            if (pr) {
+              state += pr.ok ? '\n已送印 · ' + pr.msg : '\n没打成：' + pr.msg;
+            }
+            this.patch(item.id, { pct: 100, ok: true, state });
           } else {
             this.patch(item.id, { state: '失败：' + (payload.error || 'HTTP ' + res.statusCode) });
           }

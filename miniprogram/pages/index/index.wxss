@@ -370,6 +370,7 @@ button::after {
 }
 
 .item-state {
+  white-space: pre-line;
   display: block;
   font-size: 22rpx;
   line-height: 1.6;
@@ -396,4 +397,35 @@ button::after {
   line-height: 1.8;
   color: #b0b6c0;
   text-align: center;
+}
+
+/* ---------- 打印选项 ---------- */
+.opts {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 20rpx 0 4rpx;
+}
+
+.opt {
+  box-sizing: border-box;
+  width: calc(50% - 8rpx);
+  margin: 0 16rpx 16rpx 0;
+  padding: 22rpx 8rpx;
+  text-align: center;
+  font-size: 27rpx;
+  color: #374151;
+  background: #f3f4f6;
+  border: 2rpx solid transparent;
+  border-radius: 16rpx;
+}
+
+.opt:nth-child(2n) {
+  margin-right: 0;
+}
+
+.opt.on {
+  color: #065f46;
+  background: #e9f7f0;
+  border-color: #059669;
+  font-weight: 600;
 }

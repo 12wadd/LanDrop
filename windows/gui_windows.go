@@ -149,6 +149,8 @@ type gui struct {
 	lbDir   syscall.Handle
 	lbStatC syscall.Handle
 	lbStat  syscall.Handle
+	lbPrnC  syscall.Handle
+	lbPrn   syscall.Handle
 	lbHint  syscall.Handle
 	lbFoot  syscall.Handle
 	lbBuild syscall.Handle
@@ -280,6 +282,8 @@ func (g *gui) create() error {
 	g.lbDir = newStatic("—", ssLeft)
 	g.lbStatC = newStatic("已接收", ssLeft)
 	g.lbStat = newStatic("等待手机发送…", ssLeft)
+	g.lbPrnC = newStatic("打印", ssLeft)
+	g.lbPrn = newStatic("手机上选「单面 / 双面」后发送，会自动用默认打印机", ssLeft)
 	g.lbHint = newStatic("微信扫一扫 · 同一 Wi-Fi", ssCenter)
 	g.qrView = newStatic("", ssBitmap|ssCenterImage)
 	g.lbFoot = newStatic("全程局域网 · 不经过任何服务器", ssLeft)
@@ -328,6 +332,8 @@ func (g *gui) layoutAll() {
 	place(g.lbDir, 32, 176, 480, 22, g.fBody)
 	place(g.lbStatC, 32, 212, 120, 18, g.fSmall)
 	place(g.lbStat, 32, 232, 480, 22, g.fBody)
+	place(g.lbPrnC, 32, 266, 120, 18, g.fSmall)
+	place(g.lbPrn, 32, 286, 480, 22, g.fBody)
 
 	place(g.qrView, 552, 54, 240, 240, 0)
 	place(g.lbHint, 540, 300, 264, 20, g.fSmall)
@@ -359,7 +365,7 @@ func (g *gui) refresh(force bool) {
 	files := g.app.Files()
 	addr := fmt.Sprintf("%s:%d", core.LocalIPv4(), g.app.Port)
 
-	sig := fmt.Sprintf("%s|%s|%d", g.app.Pair(), g.app.Dir(), len(files))
+	sig := fmt.Sprintf("%s|%s|%d|%s", g.app.Pair(), g.app.Dir(), len(files), g.app.Note())
 	if force || sig != g.lastSig {
 		g.lastSig = sig
 		g.setText(g.lbAddr, addr)
@@ -370,6 +376,11 @@ func (g *gui) refresh(force bool) {
 			g.setText(g.lbStat, fmt.Sprintf("%d 个 · 最近：%s（%s）",
 				len(files), files[0].Name, core.HumanSize(files[0].Size)))
 		}
+	}
+	if note := g.app.Note(); note != "" {
+		g.setText(g.lbPrn, note)
+	} else {
+		g.setText(g.lbPrn, "手机上选「单面 / 双面」后发送，会自动用默认打印机")
 	}
 	if force || g.qrMade != g.app.Pair() {
 		g.qrMade = g.app.Pair()

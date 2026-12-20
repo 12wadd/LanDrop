@@ -14,10 +14,40 @@
 | --- | --- |
 | `miniprogram/` | 微信小程序（导入微信开发者工具即可运行） |
 | `windows/` | Windows 接收端（Go + Win32 API，无第三方 GUI 库） |
+| `windows/print_windows.go` | 打印实现：图片走 GDI+、PDF 走 SumatraPDF、其它走系统打印谓词 |
 | `windows/core/` | 与平台无关的核心：口令、目录、存储、HTTP 路由、二维码、原名解析（含单元测试） |
 | `windows/allow-firewall.bat` | 一键放行 8848 入站（自动请求管理员权限） |
 | `macos/main.m` | macOS 接收端外壳（Objective-C + AppKit + WKWebView） |
 | `node-server/` | 早期 Node.js 版接收端（调试 / 参考用） |
+
+## 扫码打印
+
+手机上选好打印方式再发送，电脑收到文件就自动送印，**不用在电脑上再做任何操作**。
+
+小程序里的四个选项：**不打印 / 单面 / 双面·长边 / 双面·短边**，选择会记住，下次打开还是上次那个。
+
+打印一律打到 **Windows 的默认打印机**，电脑端窗口会显示「正在打印 / 已送印 / 打印失败」的实时状态。
+
+| 文件类型 | 打印方式 | 双面 | 依赖 |
+| --- | --- | --- | --- |
+| 图片 jpg/png/bmp/gif/tif | 系统自带 GDI+ 排版打印 | ✅ 支持 | 无 |
+| PDF | SumatraPDF 命令行 | ✅ 支持 | 需 SumatraPDF（把 `SumatraPDF.exe` 放到 `LanDrop.exe` 同目录） |
+| docx / xlsx / pptx / txt | 系统「打印」谓词，由默认程序打开打印 | ⚠️ 跟随系统默认设置 | 需装 Office / 对应程序 |
+
+- 打印机本身不需要 Wi-Fi：只要它已经装在这台 Windows 上（USB 或局域网共享都行），手机这边就只管发文件
+- 双面是否真正生效取决于打印机有没有双面器；没有的话驱动会自动退回单面
+- PDF 用 SumatraPDF 是因为 Windows 自带的 Edge 只能弹打印对话框，没法无人值守地指定双面
+
+接口参数（手机端已经对接好，手写脚本也能用）：
+
+```
+POST /upload?fn=合同.pdf&print=1&duplex=2
+```
+
+- `print=1` 上传后立即打印，不传或 `0` 只保存
+- `duplex`：`1` 单面、`2` 双面长边、`3` 双面短边（默认 1）
+- `copies`：份数，1–20（默认 1）
+- 响应里多一个 `print` 对象：`{"ok":true,"msg":"打印机名 · 双面·长边翻转"}`，失败时 `ok=false` 且 `msg` 是原因
 
 ## 协议
 

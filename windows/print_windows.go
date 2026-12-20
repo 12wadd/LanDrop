@@ -1,0 +1,256 @@
+//go:build windows
+
+package main
+
+// Windows 打印实现。
+//
+// 分三条路走，尽量不装额外东西：
+//   - 图片（jpg/png/bmp/gif）：用系统自带的 GDI+（System.Drawing.Printing）直接排版打印，单/双面可控
+//   - PDF：调用 SumatraPDF 的命令行（约 6MB 的绿色 exe，放在 LanDrop.exe 同目录即可），单/双面可控
+//   - 其它（docx/xlsx/pptx/txt…）：走系统「打印」谓词，由默认程序打印，双面跟随系统默认设置
+//
+// 打印机一律用 Windows 的默认打印机。
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	duplexSimplex    = 1 // 单面
+	duplexVertical   = 2 // 双面 · 长边翻转（像书本）
+	duplexHorizontal = 3 // 双面 · 短边翻转（像便签本）
+)
+
+var (
+	printerOnce sync.Once
+	printerName string
+)
+
+func duplexText(d int) string {
+	switch d {
+	case duplexVertical:
+		return "双面·长边翻转"
+	case duplexHorizontal:
+		return "双面·短边翻转"
+	default:
+		return "单面"
+	}
+}
+
+func exeDir() string {
+	p, err := os.Executable()
+	if err != nil {
+		return "."
+	}
+	return filepath.Dir(p)
+}
+
+// defaultPrinter 取默认打印机名，只查一次
+func defaultPrinter() string {
+	printerOnce.Do(func() {
+		out, err := runPowerShell(`(Get-CimInstance Win32_Printer -Filter "Default=TRUE" | Select-Object -First 1).Name`, 15*time.Second)
+		if err == nil {
+			printerName = strings.TrimSpace(out)
+		}
+	})
+	return printerName
+}
+
+func runPowerShell(script string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell.exe",
+		"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("调用 PowerShell 超时")
+	}
+	if err != nil {
+		if text == "" {
+			text = err.Error()
+		}
+		return "", fmt.Errorf("%s", firstLine(text))
+	}
+	return text, nil
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexAny(s, "\r\n"); i > 0 {
+		return strings.TrimSpace(s[:i])
+	}
+	if len(s) > 160 {
+		return s[:160]
+	}
+	return strings.TrimSpace(s)
+}
+
+// printFileWindows 是交给 core.Options.Print 的实现
+func printFileWindows(path string, duplex, copies int) (string, error) {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".pdf":
+		return printPDF(path, duplex, copies)
+	case ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff":
+		return printImage(path, duplex, copies)
+	default:
+		return printViaShell(path)
+	}
+}
+
+// ---------- 图片 ----------
+
+const imagePS = `param([string]$Path,[int]$Duplex=1,[int]$Copies=1)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+$ps = New-Object System.Drawing.Printing.PrinterSettings
+$name = $ps.PrinterName
+if (-not $name) { throw '没有找到默认打印机' }
+$doc = New-Object System.Drawing.Printing.PrintDocument
+$doc.PrinterSettings.PrinterName = $name
+try { $doc.PrinterSettings.Duplex = [System.Drawing.Printing.Duplex]$Duplex } catch { }
+if ($Copies -gt 1) { $doc.PrinterSettings.Copies = $Copies }
+$doc.DocumentName = [System.IO.Path]::GetFileName($Path)
+$script:src = [System.Drawing.Image]::FromFile($Path)
+$doc.add_PrintPage({
+  param($sender, $e)
+  $e.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+  $b = $e.MarginBounds
+  $k = [Math]::Min($b.Width / $script:src.Width, $b.Height / $script:src.Height)
+  $w = [int]($script:src.Width * $k)
+  $h = [int]($script:src.Height * $k)
+  $x = $b.Left + [int](($b.Width - $w) / 2)
+  $y = $b.Top + [int](($b.Height - $h) / 2)
+  $e.Graphics.DrawImage($script:src, $x, $y, $w, $h)
+})
+$doc.Print()
+$script:src.Dispose()
+Write-Output $name
+`
+
+func scriptFile(name, body string) (string, error) {
+	p := filepath.Join(os.TempDir(), name)
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		return "", err
+	}
+	return p, nil
+}
+
+func printImage(path string, duplex, copies int) (string, error) {
+	ps1, err := scriptFile("landrop-print-image.ps1", imagePS)
+	if err != nil {
+		return "", fmt.Errorf("写打印脚本失败：%v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell.exe",
+		"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+		"-File", ps1, "-Path", path,
+		"-Duplex", fmt.Sprint(duplex), "-Copies", fmt.Sprint(copies))
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("打印超时，请检查打印机是否卡纸或缺纸")
+	}
+	if err != nil {
+		if text == "" {
+			text = err.Error()
+		}
+		return "", fmt.Errorf("%s", firstLine(text))
+	}
+	printer := firstLine(text)
+	if printer == "" {
+		printer = defaultPrinter()
+	}
+	if printer == "" {
+		printer = "默认打印机"
+	}
+	return printer + " · " + duplexText(duplex), nil
+}
+
+// ---------- PDF ----------
+
+// findSumatra 找 SumatraPDF：先找同目录（绿色版），再找常见安装位置
+func findSumatra() string {
+	candidates := []string{
+		filepath.Join(exeDir(), "SumatraPDF.exe"),
+		filepath.Join(exeDir(), "tools", "SumatraPDF.exe"),
+	}
+	for _, env := range []string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "ProgramW6432"} {
+		base := os.Getenv(env)
+		if base == "" {
+			continue
+		}
+		candidates = append(candidates,
+			filepath.Join(base, "SumatraPDF", "SumatraPDF.exe"),
+			filepath.Join(base, "SumatraPDF", "SumatraPDF-3.4.6-64.exe"))
+	}
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c
+		}
+	}
+	return ""
+}
+
+func printPDF(path string, duplex, copies int) (string, error) {
+	exe := findSumatra()
+	if exe == "" {
+		return "", fmt.Errorf("打印 PDF 需要 SumatraPDF：把它放到 LanDrop.exe 同一目录即可（github.com/sumatrapdfreader/sumatrapdf/releases 下载便携版）")
+	}
+	setting := "simplex"
+	switch duplex {
+	case duplexVertical:
+		setting = "duplexlong"
+	case duplexHorizontal:
+		setting = "duplexshort"
+	}
+	if copies > 1 {
+		setting = fmt.Sprintf("%s,%dx", setting, copies)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "-print-to-default", "-silent", "-print-settings", setting, path)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("打印超时，请检查打印机状态")
+	}
+	if err != nil {
+		msg := firstLine(strings.TrimSpace(string(out)))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("SumatraPDF 打印失败：%s", msg)
+	}
+	printer := defaultPrinter()
+	if printer == "" {
+		printer = "默认打印机"
+	}
+	return printer + " · " + duplexText(duplex), nil
+}
+
+// ---------- 其它格式：交给系统默认程序 ----------
+
+func printViaShell(path string) (string, error) {
+	quoted := "'" + strings.ReplaceAll(path, "'", "''") + "'"
+	_, err := runPowerShell(fmt.Sprintf("Start-Process -FilePath %s -Verb Print", quoted), 60*time.Second)
+	if err != nil {
+		return "", fmt.Errorf("这台电脑没有能打印这种文件的程序：%s", err.Error())
+	}
+	printer := defaultPrinter()
+	if printer == "" {
+		printer = "默认打印机"
+	}
+	return printer + " · 双面跟随系统默认设置", nil
+}

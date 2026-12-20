@@ -43,12 +43,14 @@ Page({
     showManual: false,
     manualBase: '',
     manualToken: '',
-    printMode: 0, // 0 不打印，1 单面，2 双面长边，3 双面短边，4 手动双面
+    printMode: 0, // 0 不打印 1 单面 2 双面长边 3 双面短边 5 手动翻长边 6 手动翻短边
     printer: '',
   },
 
   onLoad() {
-    this.setData({ printMode: Number(wx.getStorageSync('printMode') || 0) });
+    let pm = Number(wx.getStorageSync('printMode') || 0);
+    if (pm === 4) pm = 5; // 旧版「手动双面」升级为「手动 · 翻长边」
+    this.setData({ printMode: pm });
     const base = wx.getStorageSync('baseUrl') || '';
     const token = wx.getStorageSync('token') || '';
     if (base) {

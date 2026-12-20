@@ -27,13 +27,25 @@ const (
 	duplexSimplex    = 1 // 单面
 	duplexVertical   = 2 // 双面 · 长边翻转（像书本，需要打印机有自动双面器）
 	duplexHorizontal = 3 // 双面 · 短边翻转（像便签本，同上）
-	duplexManual     = 4 // 手动双面：先打奇数页，提示翻纸，再打偶数页
+	duplexManual     = 4 // 手动双面（默认按翻长边提示）：先打奇数页，提示翻纸，再打偶数页
+	duplexManualLong = 5 // 手动双面 · 翻长边（像翻书，左右翻）
+	duplexManualShort= 6 // 手动双面 · 翻短边（像翻日历，上下翻）
 )
 
 var (
 	printerOnce sync.Once
 	printerName string
 )
+
+// isManual 是否走「打两遍 + 中途翻纸」的手动双面
+func isManual(d int) bool {
+	return d == duplexManual || d == duplexManualLong || d == duplexManualShort
+}
+
+// flipLong 翻面方向：true=沿长边翻（左右翻，像翻书），false=沿短边翻（上下翻，像翻日历）
+func flipLong(d int) bool {
+	return d != duplexManualShort
+}
 
 func duplexText(d int) string {
 	switch d {
@@ -43,6 +55,10 @@ func duplexText(d int) string {
 		return "双面·短边翻转"
 	case duplexManual:
 		return "手动双面（奇偶页两遍）"
+	case duplexManualLong:
+		return "手动双面 · 翻长边"
+	case duplexManualShort:
+		return "手动双面 · 翻短边"
 	default:
 		return "单面"
 	}
@@ -151,7 +167,7 @@ func scriptFile(name, body string) (string, error) {
 }
 
 func printImage(path string, duplex, copies int) (string, error) {
-	manual := duplex == duplexManual
+	manual := isManual(duplex)
 	if manual {
 		duplex = duplexSimplex
 	}
@@ -249,16 +265,16 @@ func printPDF(path string, duplex, copies int) (string, error) {
 	}
 
 	// 手动双面：打印机没有自动双面器时走这条路
-	if duplex == duplexManual {
+	if isManual(duplex) {
 		if err := sumatraPrint(exe, path, "odd", copies); err != nil {
 			return "", err
 		}
 		waitQueueEmpty(printer, 300*time.Second)
-		promptFlip()
+		promptFlip(flipLong(duplex))
 		if err := sumatraPrint(exe, path, "even", copies); err != nil {
 			return "", err
 		}
-		return printer + " · 手动双面（奇偶页两遍）", nil
+		return printer + " · " + duplexText(duplex) + "（奇偶页两遍）", nil
 	}
 
 	setting := "simplex"
@@ -309,12 +325,18 @@ func printViaShell(path string) (string, error) {
 
 // ---------- Word / WPS（doc、docx、rtf） ----------
 
-// promptFlip 手动双面时提示用户翻纸
-func promptFlip() {
+// promptFlip 手动双面时提示用户翻纸，long=true 提示左右翻（沿长边）
+func promptFlip(long bool) {
+	way := "像翻书一样，把整叠纸【左右翻面】（沿长边翻转）"
+	hint := "这样第二面才是正的。"
+	if !long {
+		way = "像翻日历一样，把整叠纸【上下翻面】（沿短边翻转）"
+		hint = "如果第二面倒过来了，改用「手动双面 · 翻长边」再打一次。"
+	}
 	messageBox(0,
 		"第一面已经打完（奇数页）。\n\n"+
-			"把整叠纸翻面、放回进纸盒，然后点「确定」继续打第二面。\n"+
-			"（如果第一面只打了一张，直接翻回来即可）",
+			way+"，再放回进纸盒，点「确定」继续打第二面。\n"+
+			hint,
 		"手动双面 · 请翻纸", mbOK|mbIconInfo)
 }
 
@@ -391,7 +413,7 @@ func printWord(path string, duplex, copies int) (string, error) {
 	}
 
 	// 普通打印：单面 / 由驱动默认
-	if duplex != duplexManual {
+	if !isManual(duplex) {
 		if _, err := execPS(ps1, 180*time.Second, "-Path", path, "-Copies", fmt.Sprint(copies)); err != nil {
 			logStep("Word 打印失败，退回系统打印：%v", err)
 			return printViaShell(path)
@@ -424,9 +446,9 @@ func printWord(path string, duplex, copies int) (string, error) {
 	if even == "" {
 		return printer + " · 只有一页，按单面打的", nil
 	}
-	promptFlip()
+	promptFlip(flipLong(duplex))
 	if _, err := execPS(ps1, 300*time.Second, "-Path", path, "-Pages", even, "-Copies", fmt.Sprint(copies)); err != nil {
 		return "", err
 	}
-	return printer + " · 手动双面（奇偶页两遍）", nil
+	return printer + " · " + duplexText(duplex) + "（奇偶页两遍）", nil
 }

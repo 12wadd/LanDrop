@@ -69,10 +69,13 @@
       <view class="opt {{printMode == 1 ? 'on' : ''}}" data-mode="1" bindtap="pickPrint">单面</view>
       <view class="opt {{printMode == 2 ? 'on' : ''}}" data-mode="2" bindtap="pickPrint">双面 · 长边</view>
       <view class="opt {{printMode == 3 ? 'on' : ''}}" data-mode="3" bindtap="pickPrint">双面 · 短边</view>
-      <view class="opt {{printMode == 4 ? 'on' : ''}}" data-mode="4" bindtap="pickPrint">手动双面</view>
+      <view class="opt {{printMode == 5 ? 'on' : ''}}" data-mode="5" bindtap="pickPrint">手动 · 翻长边</view>
+      <view class="opt {{printMode == 6 ? 'on' : ''}}" data-mode="6" bindtap="pickPrint">手动 · 翻短边</view>
     </view>
     <view class="tip" wx:if="{{printMode > 0 && printer}}">打印机：{{printer}}</view>
     <view class="tip" wx:if="{{printMode > 0 && !printer}}">用电脑的默认打印机</view>
+    <view class="tip" wx:if="{{printMode == 5}}">打第一面后，把整叠纸左右翻面放回</view>
+    <view class="tip" wx:if="{{printMode == 6}}">打第一面后，把整叠纸上下翻面放回（第二面倒了就换翻长边）</view>
   </view>
 
   <!-- ========== 记录 ========== -->

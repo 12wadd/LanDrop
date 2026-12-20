@@ -158,11 +158,13 @@ func TestUploadManualDuplexPassesThrough(t *testing.T) {
 	ts := httptest.NewServer(app.Handler())
 	defer ts.Close()
 
-	out := uploadPrint(t, ts, "abc123", "manual.pdf", 1, 4, []byte("%PDF-1.4"))
-	if ok, _ := out["ok"].(bool); !ok {
-		t.Fatalf("上传失败: %v", out)
-	}
-	if got != 4 {
-		t.Fatalf("手动双面(4) 被吃掉了，实际传下去的是 %d", got)
+	for _, want := range []int{4, 5, 6} {
+		out := uploadPrint(t, ts, "abc123", "manual.pdf", 1, want, []byte("%PDF-1.4"))
+		if ok, _ := out["ok"].(bool); !ok {
+			t.Fatalf("上传失败: %v", out)
+		}
+		if got != want {
+			t.Fatalf("手动双面(%d) 被吃掉了，实际传下去的是 %d", want, got)
+		}
 	}
 }

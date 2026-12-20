@@ -176,7 +176,7 @@ type Options struct {
 	OpenDir   func(string) error     // 在资源管理器里打开
 	Quit      func()                 // 退出整个程序
 	OnReceive func(File)             // 收到文件后通知界面
-	// Print 把刚收到的文件送去打印：duplex 1=单面 2=双面长边 3=双面短边
+	// Print 把刚收到的文件送去打印：duplex 1=单面 2=双面长边 3=双面短边 4/5/6=手动双面
 	// 返回一句给人看的说明（含打印机名），为空表示这个平台不支持打印
 	Print       func(path string, duplex, copies int) (string, error)
 	PrinterName func() string // 默认打印机名，用于界面展示
@@ -462,10 +462,10 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "需要 multipart/form-data"})
 		return
 	}
-	// 打印参数：?print=1 / X-Print: 1，duplex 1=单面 2=双面长边 3=双面短边
+	// 打印参数：?print=1 / X-Print: 1，duplex 1=单面 2=双面长边 3=双面短边 4=手动 5=手动翻长边 6=手动翻短边
 	wantPrint := r.URL.Query().Get("print") == "1" || r.Header.Get("X-Print") == "1"
 	duplex := atoiDefault(r.URL.Query().Get("duplex"), 1)
-	if duplex < 1 || duplex > 4 { // 4 = 手动双面（先奇后偶，中途要翻纸）
+	if duplex < 1 || duplex > 6 { // 4/5/6 = 手动双面（5 翻长边、6 翻短边）
 		duplex = 1
 	}
 	copies := atoiDefault(r.URL.Query().Get("copies"), 1)

@@ -22,7 +22,7 @@ build 2026-12-20 p3（新增：Word 打印与 Word 手动双面）
       下载：https://github.com/sumatrapdfreader/sumatrapdf/releases
       把 SumatraPDF-*.exe 改名成 SumatraPDF.exe，放到 LanDrop.exe 同目录
   · doc / docx / rtf：调用本机 Word（或 WPS）后台打印，不弹窗口，
-      手动双面也支持（先奇后偶，中途提示翻纸）
+      手动双面也支持（先奇后偶，中途提示翻纸；分翻长边/翻短边）
   · xlsx / pptx / txt：交给系统默认程序打印，
       双面跟随系统（打印机驱动）的设置
 

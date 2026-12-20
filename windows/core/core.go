@@ -176,6 +176,7 @@ type Options struct {
 	OpenDir   func(string) error     // 在资源管理器里打开
 	Quit      func()                 // 退出整个程序
 	OnReceive func(File)             // 收到文件后通知界面
+	Diag      func() string          // 诊断信息（界面卡死时的调用栈）
 	// Print 把刚收到的文件送去打印：duplex 1=单面 2=双面长边 3=双面短边 4/5/6=手动双面
 	// 返回一句给人看的说明（含打印机名），为空表示这个平台不支持打印
 	Print       func(path string, duplex, copies int) (string, error)
@@ -420,6 +421,18 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("/api/preview", a.handlePreview)
 	mux.HandleFunc("/api/raw", a.handleRaw)
 	mux.HandleFunc("/api/page", a.handlePage)
+	mux.HandleFunc("/api/diag", func(w http.ResponseWriter, r *http.Request) {
+		if !a.tokenOK(r) {
+			writeJSON(w, 401, map[string]any{"ok": false, "error": "口令错误，请重新扫码配对"})
+			return
+		}
+		if a.opts.Diag == nil {
+			writeJSON(w, 501, map[string]any{"ok": false, "error": "这个电脑端不支持诊断"})
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, a.opts.Diag())
+	})
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{
 			"ok": true, "dir": a.store.Dir(), "port": a.Port,

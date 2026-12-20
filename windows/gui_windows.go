@@ -5,6 +5,9 @@ package main
 import (
 	"fmt"
 	"image"
+	"os"
+	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 	"unsafe"
@@ -34,6 +37,7 @@ var (
 	pLoadImageW       = user32.NewProc("LoadImageW")
 	pSetWindowTextW   = user32.NewProc("SetWindowTextW")
 	pGetDC            = user32.NewProc("GetDC")
+	pSendMsgTimeout   = user32.NewProc("SendMessageTimeoutW")
 	pReleaseDC        = user32.NewProc("ReleaseDC")
 
 	gdi32          = syscall.NewLazyDLL("gdi32.dll")
@@ -167,6 +171,7 @@ type gui struct {
 	toastAt time.Time
 	ticks   int
 	lastSig string
+	pending bool
 }
 
 var state *gui
@@ -186,6 +191,10 @@ func createFont(pxHeight float64, weight int32, face string) syscall.Handle {
 }
 
 func runGUI(app *core.App) error {
+	// Win32 窗口必须在创建它的那个 OS 线程上收消息。Go 的 goroutine 可能被调度到
+	// 别的线程上，不锁线程时消息循环会"跑丢"，窗口就会变成"无响应"。
+	runtime.LockOSThread()
+
 	hinst, _, _ := pGetModuleHandleW.Call(0)
 	g := &gui{hinst: syscall.Handle(hinst), app: app, scale: 1}
 	state = g
@@ -201,6 +210,9 @@ func runGUI(app *core.App) error {
 	pShowWindow.Call(uintptr(g.hwnd), swShowNormal)
 	pUpdateWindow.Call(uintptr(g.hwnd))
 	pSetTimer.Call(uintptr(g.hwnd), 1, 1200, 0)
+
+	go watchUI(g.hwnd)
+	startHeartbeat()
 
 	var m msgStruct
 	for {
@@ -382,7 +394,7 @@ func (g *gui) refresh(force bool) {
 	} else {
 		g.setText(g.lbPrn, "手机上选「单面 / 双面」后发送，会自动用默认打印机")
 	}
-	if force || g.qrMade != g.app.Pair() {
+	if g.qrMade != g.app.Pair() {
 		g.qrMade = g.app.Pair()
 		if hb, err := makeQRBitmap(g.app.Pair(), int(g.px(240))); err == nil {
 			old, _, _ := pSendMessageW.Call(uintptr(g.qrView), stmSetImage, imageBitmap, uintptr(hb))
@@ -507,13 +519,16 @@ func wndProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr {
 			if g.toast != "" && time.Since(g.toastAt) > 3200*time.Millisecond {
 				g.toast = ""
 			}
-			g.refresh(false)
+			force := g.pending
+			g.pending = false
+			g.refresh(force)
 		}
 		return 0
 
 	case wmApp + 1:
+		// 收到文件的通知只做标记，真正刷新交给定时器，消息泵绝不在这里被拖住
 		if g != nil {
-			g.refresh(true)
+			g.pending = true
 		}
 		return 0
 
@@ -538,4 +553,52 @@ func loadIconFromResource(hInst syscall.Handle) (syscall.Handle, error) {
 		return 0, fmt.Errorf("没有图标资源：%v", err)
 	}
 	return syscall.Handle(h), nil
+}
+
+// watchUI 每 2 秒确认界面线程还活着；一旦 1.5 秒内不回消息，
+// 就把所有 goroutine 的调用栈写进临时文件并记进日志，方便定位到底卡在哪。
+func watchUI(hwnd syscall.Handle) {
+	var res uintptr
+	for {
+		time.Sleep(2 * time.Second)
+		if hwnd == 0 {
+			continue
+		}
+		ok, _, _ := pSendMsgTimeout.Call(uintptr(hwnd), 0, 0, 0, 0x0002, 1500, uintptr(unsafe.Pointer(&res)))
+		if ok == 0 {
+			dumpHang()
+		}
+	}
+}
+
+func dumpHang() {
+	buf := make([]byte, 1<<20)
+	n := runtime.Stack(buf, true)
+	body := "时间：" + time.Now().Format("2006-01-02 15:04:05") + "\n界面线程 1.5 秒没有响应，下面是全部 goroutine 的调用栈：\n\n" + string(buf[:n])
+	p := HangFile()
+	_ = os.WriteFile(p, []byte(body), 0o644)
+	logStep("界面无响应，诊断已写到 %s", p)
+}
+
+// HangFile 诊断文件路径，跟日志放一起，方便一起发回来
+func HangFile() string {
+	return filepath.Join(filepath.Dir(core.ConfigFile()), "landrop-hang.txt")
+}
+
+// HangReport 给 /api/diag 用：没有卡死就返回最近日志末尾，卡死过就返回诊断
+func HangReport() string {
+	if b, err := os.ReadFile(HangFile()); err == nil && len(b) > 0 {
+		return string(b)
+	}
+	return "没有卡死记录"
+}
+
+// startHeartbeat 每 3 秒往日志里写一行，凭这个能看出程序本身有没有在跑
+func startHeartbeat() {
+	go func() {
+		for {
+			time.Sleep(3 * time.Second)
+			logStep("心跳 goroutines=%d", runtime.NumGoroutine())
+		}
+	}()
 }

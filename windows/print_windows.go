@@ -12,11 +12,14 @@ package main
 // 打印机一律用 Windows 的默认打印机。
 
 import (
+	"archive/zip"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -581,7 +584,7 @@ func promptFlip(long bool) {
 	logStep("已提示翻纸，等待用户确认")
 }
 
-const wordPS = `param([string]$Path,[string]$Pages='',[int]$Copies=1,[switch]$Count,[switch]$ManualDuplex)
+const wordPS = `param([string]$Path,[string]$Pages='',[int]$Copies=1,[switch]$Count)
 $ErrorActionPreference = 'Stop'
 $app = $null
 foreach ($id in @('Word.Application','KWps.Application')) {
@@ -598,12 +601,12 @@ if ($Count) {
   Write-Output $n
   exit 0
 }
-if ($ManualDuplex) {
-  $doc.PrintOut([ref]$false,[ref]$false,[ref]0,[ref]$false,[ref]$Copies,[ref]'',[ref]0,[ref]'',[ref]$true)
-} elseif ($Pages -ne '') {
-  $doc.PrintOut([ref]$false,[ref]$false,[ref]0,[ref]'',[ref]0,[ref]0,[ref]0,[ref]$Copies,[ref]$Pages)
+# Word 的 PrintOut 参数顺序：Range, OutputFileName, PrintToFile, Collate, Copies, Pages, PageType
+# 页码范围写在第一个参数 Range 里（"1,3"），这样才能只打指定页
+if ($Pages -ne '') {
+  $doc.PrintOut([ref]$Pages,[ref]'',[ref]$false,[ref]$false,[ref]$Copies,[ref]'',[ref]0)
 } else {
-  $doc.PrintOut([ref]$false,[ref]$false,[ref]0,[ref]'',[ref]0,[ref]0,[ref]0,[ref]$Copies)
+  $doc.PrintOut([ref]0,[ref]'',[ref]$false,[ref]$false,[ref]$Copies,[ref]'',[ref]0)
 }
 $doc.Close(0)
 try { $app.Quit() } catch { }
@@ -664,21 +667,17 @@ func printWord(path string, duplex, copies int) (string, error) {
 		return printer + " · Word 打好了（双面由 Word/驱动默认决定）", nil
 	}
 
-	// 手动双面：先数页数，再分两遍打
-	n, err := wordPageCount(path)
+	// 手动双面：先数页数（docx 直接读文件里存的页数，不启动 Office），再分两遍打
+	n, err := docxPages(path)
+	if err != nil || n <= 0 {
+		n, err = wordPageCount(path)
+	}
 	if err != nil || n <= 0 {
 		logStep("数页数失败，退回单面：%v", err)
 		if _, err := execPS(ps1, 180*time.Second, "-Path", path, "-Copies", fmt.Sprint(copies)); err != nil {
 			return printViaShell(path)
 		}
 		return printer + " · 数不出页数，按单面打的", nil
-	}
-	// 先试 Word/WPS 自己的手动双面（它会弹自己的翻纸提示，和驱动一致）
-	if flipLong(duplex) {
-		if _, err := execPS(ps1, 600*time.Second, "-Path", path, "-Copies", fmt.Sprint(copies), "-ManualDuplex"); err == nil {
-			return printer + " · " + duplexText(duplex) + "（翻纸提示由 Word/WPS 弹出）", nil
-		}
-		logStep("Word 手动双面参数不支持，改成分两遍打")
 	}
 	odd := pageList(n, true)
 	even := pageList(n, false)
@@ -695,7 +694,39 @@ func printWord(path string, duplex, copies int) (string, error) {
 	if _, err := execPS(ps1, 300*time.Second, "-Path", path, "-Pages", even, "-Copies", fmt.Sprint(copies)); err != nil {
 		return "", err
 	}
-	return printer + " · " + duplexText(duplex) + "（奇偶页两遍）", nil
+	return printer + " · " + duplexText(duplex) + fmt.Sprintf("（%d 页 · 先打 %s，翻纸后打 %s）", n, odd, even), nil
+}
+
+var reDocxPages = regexp.MustCompile(`<Pages>(\d+)</Pages>`)
+
+// docxPages 从 docx（本质是 zip）的 docProps/app.xml 里读 Word 存好的页数。
+// 预览和打印前都用它，不启动 Word/WPS，4G 内存的机器不会被拖死。
+func docxPages(path string) (int, error) {
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		return 0, err
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if !strings.EqualFold(f.Name, "docProps/app.xml") {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return 0, err
+		}
+		b, err := io.ReadAll(io.LimitReader(rc, 1<<20))
+		rc.Close()
+		if err != nil {
+			return 0, err
+		}
+		if m := reDocxPages.FindSubmatch(b); len(m) == 2 {
+			if v, _ := strconv.Atoi(string(m[1])); v > 0 {
+				return v, nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("这份 docx 里没记页数")
 }
 
 // wordPageCount 用 Word/WPS 打开文档数页数（PDF 也能数：Word 会把 PDF 转成文档）
@@ -726,7 +757,12 @@ func pageCountWindows(path string) (int, error) {
 			return n, nil
 		}
 		return wordPageCount(path)
-	case ".doc", ".docx", ".rtf":
+	case ".docx":
+		if n, err := docxPages(path); err == nil && n > 0 {
+			return n, nil
+		}
+		return wordPageCount(path)
+	case ".doc", ".rtf":
 		return wordPageCount(path)
 	}
 	return 0, fmt.Errorf("这个格式数不出页数")
